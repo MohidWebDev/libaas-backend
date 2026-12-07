@@ -7,6 +7,7 @@ const crypto = require('crypto');
 const errorHandler = require('./middleware/errorHandler');
 const notFound = require('./middleware/notFound');
 const requireAuth = require('./middleware/requireAuth');
+const createRequireAdmin = require('./middleware/requireAdmin');
 const demoPasswordHash = bcrypt.hashSync('password123', 10);
 const registeredUsers = new Map([
   ['ayesha@example.com', {
@@ -19,8 +20,42 @@ const registeredUsers = new Map([
     phone: '',
     favoritePalette: '',
     newsletter: false,
+    role: 'customer',
   }],
 ]);
+const adminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
+const adminPassword = process.env.ADMIN_PASSWORD;
+
+if (adminEmail || adminPassword) {
+  if (!adminEmail || !adminPassword) {
+    throw new Error('Both ADMIN_EMAIL and ADMIN_PASSWORD must be configured');
+  }
+  if (!process.env.JWT_SECRET || process.env.JWT_SECRET === 'changeme' || process.env.JWT_SECRET.length < 32) {
+    throw new Error('Configure a unique JWT_SECRET of at least 32 characters before enabling admin access');
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adminEmail)) {
+    throw new Error('ADMIN_EMAIL must be a valid email address');
+  }
+  if (adminPassword.length < 12) {
+    throw new Error('ADMIN_PASSWORD must be at least 12 characters');
+  }
+  if (registeredUsers.has(adminEmail)) {
+    throw new Error('ADMIN_EMAIL must not match an existing customer account');
+  }
+
+  registeredUsers.set(adminEmail, {
+    id: `admin-${crypto.randomBytes(8).toString('hex')}`,
+    firstName: 'Atelier',
+    lastName: 'Admin',
+    email: adminEmail,
+    passwordHash: bcrypt.hashSync(adminPassword, 12),
+    atelier: 'lahore',
+    phone: '',
+    favoritePalette: '',
+    newsletter: false,
+    role: 'admin',
+  });
+}
 const cartProductCatalog = {
   'product-1': {
     name: 'Meher Chikankari Set',
@@ -110,9 +145,11 @@ function toProfile(user) {
     atelier: user.atelier || 'lahore',
     favoritePalette: user.favoritePalette || '',
     newsletter: Boolean(user.newsletter),
+    role: user.role || 'customer',
   };
 }
 
+const requireAdmin = createRequireAdmin(getUserById);
 const app = express();
 
 app.use(cors());
@@ -262,7 +299,7 @@ app.post('/api/auth/login', async (req, res) => {
     if (passwordMatches) {
       const secret = process.env.JWT_SECRET || 'changeme';
       const token = jwt.sign(
-        { sub: user.id, email: user.email },
+        { sub: user.id, email: user.email, role: user.role || 'customer' },
         secret,
         { expiresIn: '7d' },
       );
@@ -270,7 +307,12 @@ app.post('/api/auth/login', async (req, res) => {
       return res.json({
         status: 'ok',
         token,
-        user: { id: user.id, name: `${user.firstName} ${user.lastName}`.trim(), email: user.email },
+        user: {
+          id: user.id,
+          name: `${user.firstName} ${user.lastName}`.trim(),
+          email: user.email,
+          role: user.role || 'customer',
+        },
       });
     }
   }
@@ -306,12 +348,13 @@ app.post('/api/auth/register', async (req, res) => {
     phone: '',
     favoritePalette: '',
     newsletter: Boolean(newsletter),
+    role: 'customer',
   };
   registeredUsers.set(normalizedEmail, user);
 
   const secret = process.env.JWT_SECRET || 'changeme';
   const token = jwt.sign(
-    { sub: user.id, email: user.email },
+    { sub: user.id, email: user.email, role: user.role },
     secret,
     { expiresIn: '7d' },
   );
@@ -319,7 +362,12 @@ app.post('/api/auth/register', async (req, res) => {
   return res.status(201).json({
     status: 'ok',
     token,
-    user: { id: user.id, name: `${user.firstName} ${user.lastName}`.trim(), email: user.email },
+    user: {
+      id: user.id,
+      name: `${user.firstName} ${user.lastName}`.trim(),
+      email: user.email,
+      role: user.role,
+    },
   });
 });
 
@@ -394,12 +442,96 @@ app.patch('/api/profile', requireAuth, (req, res) => {
   registeredUsers.set(normalizedEmail, updatedUser);
 
   const token = jwt.sign(
-    { sub: updatedUser.id, email: updatedUser.email },
+    { sub: updatedUser.id, email: updatedUser.email, role: updatedUser.role || 'customer' },
     process.env.JWT_SECRET || 'changeme',
     { expiresIn: '7d' },
   );
 
   return res.json({ status: 'ok', profile: toProfile(updatedUser), token });
+});
+
+app.get('/api/admin/dashboard', requireAuth, requireAdmin, (req, res) => {
+  const allOrders = [];
+  const orderCountsByCustomer = new Map();
+
+  for (const [userId, customerOrders] of orders.entries()) {
+    const customer = getUserById(userId);
+    for (const order of customerOrders) {
+      allOrders.push({
+        ...order,
+        clientName: customer
+          ? `${customer.firstName} ${customer.lastName}`.trim()
+          : order.address?.fullName || 'Libaas Client',
+      });
+      if (order.status !== 'cancelled') {
+        orderCountsByCustomer.set(userId, (orderCountsByCustomer.get(userId) || 0) + 1);
+      }
+    }
+  }
+
+  allOrders.sort((first, second) => new Date(second.createdAt) - new Date(first.createdAt));
+  const completedOrActiveOrders = allOrders.filter((order) => order.status !== 'cancelled');
+  const now = Date.now();
+  const thirtyDays = 30 * 24 * 60 * 60 * 1000;
+  const recentOrders = allOrders.filter((order) => {
+    const createdAt = new Date(order.createdAt).getTime();
+    return createdAt <= now && createdAt > now - thirtyDays;
+  });
+  const billableRecentOrders = recentOrders.filter((order) => order.status !== 'cancelled');
+  const activeOrders = allOrders.filter(
+    (order) => !['delivered', 'cancelled'].includes(order.status),
+  );
+  const orderingCustomerCount = orderCountsByCustomer.size;
+  const returningCustomerCount = [...orderCountsByCustomer.values()]
+    .filter((orderCount) => orderCount > 1).length;
+  const orderValueLast30Days = billableRecentOrders.reduce((sum, order) => sum + order.total, 0);
+  const silhouettes = new Map();
+
+  for (const order of completedOrActiveOrders) {
+    for (const item of order.items) {
+      const current = silhouettes.get(item.productId) || {
+        id: item.productId,
+        name: item.name,
+        image: item.image,
+        units: 0,
+        orderValue: 0,
+      };
+      current.units += item.quantity;
+      current.orderValue += item.price * item.quantity;
+      silhouettes.set(item.productId, current);
+    }
+  }
+
+  const topSilhouettes = [...silhouettes.values()]
+    .sort((first, second) => second.units - first.units)
+    .slice(0, 5);
+  const registeredClients = [...registeredUsers.values()]
+    .filter((user) => (user.role || 'customer') === 'customer').length;
+
+  return res.json({
+    generatedAt: new Date().toISOString(),
+    summary: {
+      orderValueLast30Days,
+      activeOrders: activeOrders.length,
+      registeredClients,
+      returningClientPercent: orderingCustomerCount
+        ? Math.round((returningCustomerCount / orderingCustomerCount) * 100)
+        : 0,
+    },
+    recentOrders: allOrders.slice(0, 8).map((order) => ({
+      reference: order.reference,
+      clientName: order.clientName,
+      items: order.items.map((item) => item.name),
+      status: order.status,
+      total: order.total,
+      createdAt: order.createdAt,
+    })),
+    topSilhouettes,
+    tracking: {
+      inventory: false,
+      fittings: false,
+    },
+  });
 });
 
 app.get('/api/cart', requireAuth, (req, res) => {
