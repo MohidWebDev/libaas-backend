@@ -3,6 +3,7 @@ const cors = require('cors');
 const morgan = require('morgan');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const crypto = require('crypto');
 const errorHandler = require('./middleware/errorHandler');
 const notFound = require('./middleware/notFound');
 const requireAuth = require('./middleware/requireAuth');
@@ -77,6 +78,7 @@ const carts = new Map([
     giftNote: '',
   }],
 ]);
+const orders = new Map();
 
 const app = express();
 
@@ -387,6 +389,83 @@ app.patch('/api/cart', requireAuth, (req, res) => {
   cart.giftNote = giftNote;
   carts.set(req.user.sub, cart);
   return res.json({ status: 'ok' });
+});
+
+app.post('/api/orders', requireAuth, (req, res) => {
+  const { address, deliveryMethod, paymentMethod } = req.body;
+  const requiredAddressFields = ['fullName', 'phone', 'street', 'city', 'postalCode'];
+  if (
+    !address
+    || typeof address !== 'object'
+    || Array.isArray(address)
+    || requiredAddressFields.some(
+      (field) => typeof address[field] !== 'string' || !address[field].trim(),
+    )
+  ) {
+    return res.status(400).json({ status: 'error', message: 'Complete all delivery address fields' });
+  }
+
+  const normalizedAddress = Object.fromEntries(
+    requiredAddressFields.map((field) => [field, address[field].trim()]),
+  );
+  if (
+    normalizedAddress.fullName.length > 100
+    || normalizedAddress.phone.length > 20
+    || normalizedAddress.phone.replace(/\D/g, '').length < 8
+    || normalizedAddress.street.length > 300
+    || normalizedAddress.postalCode.length > 12
+  ) {
+    return res.status(400).json({ status: 'error', message: 'Enter valid delivery contact details' });
+  }
+
+  const city = ['Lahore', 'Karachi', 'Islamabad'].find(
+    (availableCity) => availableCity.toLowerCase() === normalizedAddress.city.toLowerCase(),
+  );
+  if (!city) {
+    return res.status(400).json({ status: 'error', message: 'Delivery is currently available in Lahore, Karachi, and Islamabad' });
+  }
+  normalizedAddress.city = city;
+
+  if (!['courier', 'atelier'].includes(deliveryMethod)) {
+    return res.status(400).json({ status: 'error', message: 'Select a valid delivery method' });
+  }
+  if (deliveryMethod === 'atelier' && city !== 'Lahore') {
+    return res.status(400).json({ status: 'error', message: 'Atelier collection is available at our Lahore atelier only' });
+  }
+  if (!['cod', 'bank_transfer'].includes(paymentMethod)) {
+    return res.status(400).json({ status: 'error', message: 'Select cash on delivery or bank transfer; card payments are not configured' });
+  }
+
+  const userId = req.user.sub;
+  const cart = carts.get(userId) || { items: [], giftNote: '' };
+  if (!cart.items.length) {
+    return res.status(409).json({ status: 'error', message: 'Your shopping bag is empty' });
+  }
+
+  const subtotal = cart.items.reduce((sum, item) => sum + item.price * item.quantity, 0);
+  if (paymentMethod === 'cod' && subtotal > 100000) {
+    return res.status(400).json({ status: 'error', message: 'Cash on delivery is available for orders up to PKR 100,000' });
+  }
+
+  const order = {
+    reference: `LB-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+    items: cart.items.map((item) => ({ ...item })),
+    address: normalizedAddress,
+    deliveryMethod,
+    paymentMethod,
+    paymentStatus: paymentMethod === 'cod' ? 'due_on_delivery' : 'awaiting_transfer',
+    status: 'placed',
+    giftNote: cart.giftNote,
+    subtotal,
+    total: subtotal,
+    createdAt: new Date().toISOString(),
+  };
+  const customerOrders = orders.get(userId) || [];
+  customerOrders.push(order);
+  orders.set(userId, customerOrders);
+  carts.delete(userId);
+
+  return res.status(201).json({ status: 'ok', order });
 });
 
 app.use(notFound);
