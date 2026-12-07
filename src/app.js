@@ -487,6 +487,25 @@ app.get('/api/orders/:reference', requireAuth, (req, res) => {
   });
 });
 
+app.get('/api/orders', requireAuth, (req, res) => {
+  const customerOrders = orders.get(req.user.sub) || [];
+  const sortedOrders = [...customerOrders].sort(
+    (first, second) => new Date(second.createdAt) - new Date(first.createdAt),
+  );
+  const user = registeredUsers.get(req.user.email);
+
+  return res.json({
+    orders: sortedOrders,
+    customer: user
+      ? {
+          name: `${user.firstName} ${user.lastName}`.trim(),
+          email: user.email,
+          atelier: user.atelier,
+        }
+      : null,
+  });
+});
+
 app.use(notFound);
 app.use(errorHandler);
 
