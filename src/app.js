@@ -138,6 +138,27 @@ function getUserById(userId) {
   return null;
 }
 
+function findOrderEntry(reference) {
+  for (const [userId, customerOrders] of orders.entries()) {
+    const order = customerOrders.find((entry) => entry.reference === reference);
+    if (order) return { order, userId };
+  }
+
+  return null;
+}
+
+function toAdminOrder(order, userId) {
+  const customer = getUserById(userId);
+  return {
+    ...order,
+    clientId: userId,
+    clientName: customer
+      ? `${customer.firstName} ${customer.lastName}`.trim()
+      : order.address?.fullName || 'Libaas Client',
+    clientEmail: customer?.email || '',
+  };
+}
+
 function toProfile(user) {
   return {
     id: user.id,
@@ -661,6 +682,61 @@ app.get('/api/admin/dashboard', requireAuth, requireAdmin, (req, res) => {
       fittings: false,
     },
   });
+});
+
+app.get('/api/admin/orders', requireAuth, requireAdmin, (req, res) => {
+  const allOrders = [];
+  for (const [userId, customerOrders] of orders.entries()) {
+    for (const order of customerOrders) allOrders.push(toAdminOrder(order, userId));
+  }
+  allOrders.sort((first, second) => new Date(second.createdAt) - new Date(first.createdAt));
+
+  const now = new Date();
+  const daysSinceMonday = (now.getUTCDay() + 6) % 7;
+  const weekStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - daysSinceMonday);
+  const weekEnd = weekStart + 7 * 24 * 60 * 60 * 1000;
+
+  return res.json({
+    orders: allOrders,
+    summary: {
+      total: allOrders.length,
+      inAtelier: allOrders.filter((order) => ['placed', 'in_atelier'].includes(order.status)).length,
+      qualityCheck: allOrders.filter((order) => order.status === 'quality_check').length,
+      dispatchedThisWeek: allOrders.filter((order) => {
+        if (!order.dispatchedAt) return false;
+        const dispatchedAt = new Date(order.dispatchedAt).getTime();
+        return dispatchedAt >= weekStart && dispatchedAt < weekEnd;
+      }).length,
+    },
+  });
+});
+
+app.patch('/api/admin/orders/:reference', requireAuth, requireAdmin, (req, res) => {
+  const status = req.body?.status;
+  if (!['placed', 'in_atelier', 'quality_check', 'dispatched', 'delivered'].includes(status)) {
+    return res.status(400).json({ status: 'error', message: 'Select a valid order stage' });
+  }
+
+  const entry = findOrderEntry(req.params.reference);
+  if (!entry) {
+    return res.status(404).json({ status: 'error', message: 'Order not found' });
+  }
+  if (entry.order.status === 'cancelled') {
+    return res.status(409).json({ status: 'error', message: 'Cancelled orders cannot be updated' });
+  }
+
+  const updatedAt = new Date().toISOString();
+  const previousStatus = entry.order.status;
+  entry.order.status = status;
+  entry.order.statusUpdatedAt = updatedAt;
+  if (status === 'dispatched' && previousStatus !== 'dispatched') {
+    entry.order.dispatchedAt = updatedAt;
+  }
+  if (status === 'delivered') {
+    entry.order.deliveredAt = updatedAt;
+  }
+
+  return res.json({ status: 'ok', order: toAdminOrder(entry.order, entry.userId) });
 });
 
 app.get('/api/admin/products', requireAuth, requireAdmin, (req, res) => {
