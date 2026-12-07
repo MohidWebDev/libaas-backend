@@ -1,8 +1,11 @@
 const express = require('express');
 const cors = require('cors');
 const morgan = require('morgan');
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
 const errorHandler = require('./middleware/errorHandler');
 const notFound = require('./middleware/notFound');
+const demoPasswordHash = bcrypt.hashSync('password123', 10);
 
 const app = express();
 
@@ -135,6 +138,35 @@ app.get('/api/products/:productId', (req, res) => {
   const product = details[req.params.productId];
   if (!product) return res.status(404).json({ status: 'error', message: 'Product not found' });
   return res.json({ product });
+});
+
+app.post('/api/auth/login', async (req, res) => {
+  const { email, password } = req.body;
+
+  if (!email || !password) {
+    return res.status(400).json({ status: 'error', message: 'Email and password are required' });
+  }
+
+  if (email.trim().toLowerCase() === 'ayesha@example.com') {
+    const passwordMatches = bcrypt.compareSync(password, demoPasswordHash);
+
+    if (passwordMatches) {
+      const secret = process.env.JWT_SECRET || 'changeme';
+      const token = jwt.sign(
+        { sub: 'demo-client', email: 'ayesha@example.com' },
+        secret,
+        { expiresIn: '7d' },
+      );
+
+      return res.json({
+        status: 'ok',
+        token,
+        user: { id: 'demo-client', name: 'Ayesha', email: 'ayesha@example.com' },
+      });
+    }
+  }
+
+  return res.status(401).json({ status: 'error', message: 'Invalid email or password' });
 });
 
 app.use(notFound);
