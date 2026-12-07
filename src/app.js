@@ -5,6 +5,7 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const errorHandler = require('./middleware/errorHandler');
 const notFound = require('./middleware/notFound');
+const requireAuth = require('./middleware/requireAuth');
 const demoPasswordHash = bcrypt.hashSync('password123', 10);
 const registeredUsers = new Map([
   ['ayesha@example.com', {
@@ -14,6 +15,66 @@ const registeredUsers = new Map([
     email: 'ayesha@example.com',
     passwordHash: demoPasswordHash,
     atelier: 'lahore',
+  }],
+]);
+const cartProductCatalog = {
+  'product-1': {
+    name: 'Meher Chikankari Set',
+    price: 16500,
+    image: 'https://lh3.googleusercontent.com/aida/ALJJyrCfPRGeHAG2lhEZA_hket8vno8qS9NqQHobvyx6Yo6LlvRQLkBoMPQsZV-rBw8x7nVdctQ458339sMBzjSVY0ZzoYLVLNbcwZv7VucIEZ15WGBB2Hwzqxii-8dCJmOlwTyk6DoYTRLiEtPCSC5n1y4tlcDlEGfXZQ4r0iwuL1KZLuPdezJ0dI-GVJbrR1t1klRG0T-J7n6oBXdxa36eHsBN2_iKdKDCtgdWRDJYOCn8vitCTW_RRBVfDL1zOfE',
+    alt: 'Meher Chikankari Set in ivory and sage green',
+  },
+  'product-2': {
+    name: 'Neelum Peshwas',
+    price: 24800,
+    image: 'https://lh3.googleusercontent.com/aida/ALJJyrDJ9XnhPiIMJ2ooF8UI96mbKam3rkXl-k3X5Zgwbv0bI_c0MMTIgAAlVHbVx5xzxv5ip4hiZsxdrRbde1BqSO50GjG6vahBZ44EhdHsEDiuuPp4lczkJ5SM_fyK2AoCt5fI3fnOYG-2SIQaXOXgag9Uz2tSVqXa87ySTExeF0cShADM4BJ-SQXsm3SnWtTrytJD8A0seZAOvPICA0GqSwxb2AmsyKJrlyj6YOOqrsTXeycNmb40On-O1RAOPV77',
+    alt: 'Neelum Peshwas in powder blue organza',
+  },
+  'product-3': {
+    name: 'Zoya Raw Silk Suit',
+    price: 21200,
+    image: 'https://lh3.googleusercontent.com/aida/ALJJyrCHlKKD2UXKJSaRM2yCiBOqON73ojmu8ctNGrttW6IJ8F1G7NERaO1hczUtEQ8RLFqrnyIiU59Yr6oNFSi4gN5RXRnJglO-IWcI3_lXk4mUxNnw8OZFLPabQ3ICz07ZEymCuTFuLGYesBJRtxV8riXdnHS_wnXVgoMXauRaoMmAn2Pq4iEuipnb1hGSbHFKjnhFwU1Ry-wnhMFsKBWMbKriZknPRkdFok1i9PidjxNZ3G5oRJl4yQX4gkraJFg95A',
+    alt: 'Zoya Raw Silk Suit in blush pink',
+  },
+  'product-4': {
+    name: 'Ayla Silk Kaftan',
+    price: 19400,
+    image: 'https://lh3.googleusercontent.com/aida/ALJJyrAEy6Kf45JR7-z8I6ILx13sbBYj8pBOUXCC3HY4bpg6StfgF0ZHQmNAwOe2ip86vKtBrEttqHEEeqzE7sxuvJ_oRBVGAWKIJVIxpwwVIwCMjGvX6lbL8q5-wpU4ogcAQuoAWemli3CGaWO5lewYs0hlC9uoQ52KRKBaeQk0XkDg33WujfWpWOm2xA1v3DKevAyDNoNhj5C-jA32l2IynL7cW95PSU43Odw4HT1Aoz8_2YMP-ybykpLCu0uGUnKveHU0',
+    alt: 'Ayla Silk Kaftan in soft lavender',
+  },
+  'product-5': {
+    name: 'Gulnar Anarkali',
+    price: 27500,
+    image: 'https://lh3.googleusercontent.com/aida/ALJJyrAKMWkWKNVbqoTKLkSCRaVxxsq8jAfBNwaQfDwvoXKiS9U2F8fBWOyJyYb8WkGforogmEhsRkoccnPvCR7t-siPZXsKfo1ElPKIAUGY1f_pI2jEVRy5uyo__ItamtZdg8OAaJYV38FJGzJ9gGOdRtR9TG3Ec7J-e7uQ_2PYyW3dHsMkVIzHWeTfzoXshIfcxd4GmUV8js12H_nReYwkVMcxrZPHaajgI6fIdTH0rNbsciglN6VMaB2NQI4dgUSx3w',
+    alt: 'Gulnar Anarkali in sage green organza',
+  },
+  'product-6': {
+    name: 'Sahil Silk Kurta',
+    price: 18200,
+    image: 'https://lh3.googleusercontent.com/aida/ALJJyrAE9NqD66Jl7oXHXNK285gnrHMwFPwbadsL8XHXHw_6mnrSHDFGoD89H8TWHdI-vFdiHeFqXGcZCKQycfBic5UxL9OnAi-cgX1zq4WtFOABWl5iDiMM1JcBrv0NUAJ7DIo9B2rSq1xGgpBYls1kwy5QkXVu58l0_WJXTbRBoJlMuDv8UoiWsM-AVpPe4LCENE6ouWaccWUMJebzXZHam1PpQDt3m9FfoKUlPZw2WeZV3DaoUKP3_ewcUdCkhQY',
+    alt: 'Sahil Silk Kurta in sand beige',
+  },
+  'product-7': {
+    name: 'Ruhani Angarkha',
+    price: 23900,
+    image: 'https://lh3.googleusercontent.com/aida/ALJJyrB3SXzMH8_kVyBot7TfLKBVFx7HegLOdaUZEtpI-wHCz1_4YtFMvw-nQrPQn8kd_-cDdsY3LoSZKXCzSgNezMBq8ZksVP3TEymAGydQFBtrw1IdkfjfXBMFbVRGWDr4325wU_TZMm6jfXcYUwNNQemrD_HF5cy6fWWFG9--YpkQL4SLw4UK7umHxKI4nZ7yJL0VFnAm9omGSFKUyJowNfMuIpJjMtateDpbEEUiCAQloS_5jjaGTYPqPAOQ2cvt0aw',
+    alt: 'Ruhani Angarkha in blush pink',
+  },
+  'product-8': {
+    name: 'Noor Choga Kurta',
+    price: 14800,
+    image: 'https://lh3.googleusercontent.com/aida/ALJJyrCcwy3E9XUXS4qxvAuqFglbqf6WVcxO8vBrktKuc0izBV3gQY_-YXYjdl-x3UIBxeIleXeOjdlFnd83mooc9ZfVoOUzdn6VCIft7UkFHjcWUvr0EU4Cu5A61lSl-nje8tsKuIG_AsG2uhdMxbXRa9R9ICqNCMMXOmJO0kd3KlOospFnbL-_KItviXxglZUH90kJ5aYDjmBqC7E5b4ImBinnn8nHNxIq46ETWEo2U_M__Buzrfl3Jo6hJw5rUeM',
+    alt: 'Noor Choga Kurta in ivory lawn',
+  },
+};
+const carts = new Map([
+  ['demo-client', {
+    items: [
+      { id: 'product-2|Powder Blue|S', productId: 'product-2', ...cartProductCatalog['product-2'], color: 'Powder Blue', size: 'S', quantity: 1, note: 'Saved measurement profile applied' },
+      { id: 'product-1|Ivory & Sage|M', productId: 'product-1', ...cartProductCatalog['product-1'], color: 'Ivory & Sage', size: 'M', quantity: 1, note: 'Standard ready-to-wear fit' },
+      { id: 'product-3|Blush Pink|S', productId: 'product-3', ...cartProductCatalog['product-3'], color: 'Blush Pink', size: 'S', quantity: 1, note: 'Includes scalloped organza dupatta' },
+    ],
+    giftNote: '',
   }],
 ]);
 
@@ -223,6 +284,109 @@ app.post('/api/auth/register', async (req, res) => {
     token,
     user: { id: user.id, name: `${user.firstName} ${user.lastName}`.trim(), email: user.email },
   });
+});
+
+app.get('/api/cart', requireAuth, (req, res) => {
+  const userId = req.user.sub;
+  const cart = carts.get(userId) || { items: [], giftNote: '' };
+  const subtotal = cart.items.reduce((sum, item) => sum + item.price * item.quantity, 0);
+  const itemCount = cart.items.reduce((sum, item) => sum + item.quantity, 0);
+  const user = registeredUsers.get(req.user.email);
+
+  res.json({
+    cart: {
+      ...cart,
+      subtotal,
+      itemCount,
+    },
+    customer: user
+      ? {
+          name: `${user.firstName} ${user.lastName}`.trim(),
+          atelier: user.atelier,
+          email: user.email,
+        }
+      : null,
+  });
+});
+
+app.post('/api/cart/items', requireAuth, (req, res) => {
+  const { productId, color, size } = req.body;
+  const product = Object.prototype.hasOwnProperty.call(cartProductCatalog, productId)
+    ? cartProductCatalog[productId]
+    : null;
+
+  if (!product) {
+    return res.status(404).json({ status: 'error', message: 'Product not found' });
+  }
+  if (typeof color !== 'string' || !color.trim() || typeof size !== 'string' || !size.trim()) {
+    return res.status(400).json({ status: 'error', message: 'Color and size are required' });
+  }
+
+  const userId = req.user.sub;
+  const cart = carts.get(userId) || { items: [], giftNote: '' };
+  const normalizedColor = color.trim();
+  const normalizedSize = size.trim();
+  const existing = cart.items.find(
+    (item) => item.productId === productId && item.color === normalizedColor && item.size === normalizedSize,
+  );
+
+  if (existing) {
+    existing.quantity = Math.min(existing.quantity + 1, 99);
+  } else {
+    cart.items.push({
+      id: `${productId}|${normalizedColor}|${normalizedSize}`,
+      productId,
+      ...product,
+      color: normalizedColor,
+      size: normalizedSize,
+      quantity: 1,
+      note: '',
+    });
+  }
+
+  carts.set(userId, cart);
+  return res.status(201).json({ status: 'ok', message: 'Item added to bag' });
+});
+
+app.patch('/api/cart/items/:itemId', requireAuth, (req, res) => {
+  const { quantity } = req.body;
+  if (!Number.isInteger(quantity) || quantity < 1 || quantity > 99) {
+    return res.status(400).json({ status: 'error', message: 'Quantity must be an integer between 1 and 99' });
+  }
+
+  const cart = carts.get(req.user.sub) || { items: [], giftNote: '' };
+  const item = cart.items.find((entry) => entry.id === req.params.itemId);
+  if (!item) {
+    return res.status(404).json({ status: 'error', message: 'Cart item not found' });
+  }
+
+  item.quantity = quantity;
+  carts.set(req.user.sub, cart);
+  return res.json({ status: 'ok' });
+});
+
+app.delete('/api/cart/items/:itemId', requireAuth, (req, res) => {
+  const cart = carts.get(req.user.sub) || { items: [], giftNote: '' };
+  const itemIndex = cart.items.findIndex((entry) => entry.id === req.params.itemId);
+  if (itemIndex === -1) {
+    return res.status(404).json({ status: 'error', message: 'Cart item not found' });
+  }
+
+  cart.items.splice(itemIndex, 1);
+  carts.set(req.user.sub, cart);
+  return res.json({ status: 'ok' });
+});
+
+app.patch('/api/cart', requireAuth, (req, res) => {
+  const { giftNote } = req.body;
+  if (typeof giftNote !== 'string' || giftNote.length > 500) {
+    return res.status(400).json({ status: 'error', message: 'Gift note must be 500 characters or fewer' });
+  }
+
+  const cart = carts.get(req.user.sub) || { items: [], giftNote: '' };
+  cart.giftNote = giftNote;
+  carts.set(req.user.sub, cart);
+  return res.json({ status: 'ok' });
 });
 
 app.use(notFound);
