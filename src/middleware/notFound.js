@@ -1,7 +1,10 @@
 function notFound(req, res) {
   res.status(404).json({
     status: 'error',
-    message: `Route ${req.originalUrl} not found`,
+    code: 'NOT_FOUND',
+    message: req.originalUrl.startsWith('/api/')
+      ? `API route ${req.originalUrl} not found`
+      : 'Route not found',
   });
 }
 
