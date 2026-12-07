@@ -6,6 +6,16 @@ const jwt = require('jsonwebtoken');
 const errorHandler = require('./middleware/errorHandler');
 const notFound = require('./middleware/notFound');
 const demoPasswordHash = bcrypt.hashSync('password123', 10);
+const registeredUsers = new Map([
+  ['ayesha@example.com', {
+    id: 'demo-client',
+    firstName: 'Ayesha',
+    lastName: 'Khan',
+    email: 'ayesha@example.com',
+    passwordHash: demoPasswordHash,
+    atelier: 'lahore',
+  }],
+]);
 
 const app = express();
 
@@ -147,13 +157,16 @@ app.post('/api/auth/login', async (req, res) => {
     return res.status(400).json({ status: 'error', message: 'Email and password are required' });
   }
 
-  if (email.trim().toLowerCase() === 'ayesha@example.com') {
-    const passwordMatches = bcrypt.compareSync(password, demoPasswordHash);
+  const normalizedEmail = email.trim().toLowerCase();
+  const user = registeredUsers.get(normalizedEmail);
+
+  if (user) {
+    const passwordMatches = await bcrypt.compare(password, user.passwordHash);
 
     if (passwordMatches) {
       const secret = process.env.JWT_SECRET || 'changeme';
       const token = jwt.sign(
-        { sub: 'demo-client', email: 'ayesha@example.com' },
+        { sub: user.id, email: user.email },
         secret,
         { expiresIn: '7d' },
       );
@@ -161,12 +174,55 @@ app.post('/api/auth/login', async (req, res) => {
       return res.json({
         status: 'ok',
         token,
-        user: { id: 'demo-client', name: 'Ayesha', email: 'ayesha@example.com' },
+        user: { id: user.id, name: `${user.firstName} ${user.lastName}`.trim(), email: user.email },
       });
     }
   }
 
   return res.status(401).json({ status: 'error', message: 'Invalid email or password' });
+});
+
+app.post('/api/auth/register', async (req, res) => {
+  const { firstName, lastName, email, password, atelier, newsletter } = req.body;
+
+  if (!firstName?.trim() || !email?.trim() || !password) {
+    return res.status(400).json({ status: 'error', message: 'Name, email, and password are required' });
+  }
+
+  if (password.length < 8) {
+    return res.status(400).json({ status: 'error', message: 'Password must be at least 8 characters' });
+  }
+
+  const normalizedEmail = email.trim().toLowerCase();
+  if (registeredUsers.has(normalizedEmail)) {
+    return res.status(409).json({ status: 'error', message: 'An account with this email already exists' });
+  }
+
+  const passwordHash = await bcrypt.hash(password, 10);
+  const id = `client-${Date.now()}`;
+  const user = {
+    id,
+    firstName: firstName.trim(),
+    lastName: lastName?.trim() || '',
+    email: normalizedEmail,
+    passwordHash,
+    atelier: atelier || 'lahore',
+    newsletter: Boolean(newsletter),
+  };
+  registeredUsers.set(normalizedEmail, user);
+
+  const secret = process.env.JWT_SECRET || 'changeme';
+  const token = jwt.sign(
+    { sub: user.id, email: user.email },
+    secret,
+    { expiresIn: '7d' },
+  );
+
+  return res.status(201).json({
+    status: 'ok',
+    token,
+    user: { id: user.id, name: `${user.firstName} ${user.lastName}`.trim(), email: user.email },
+  });
 });
 
 app.use(notFound);
