@@ -16,6 +16,9 @@ const registeredUsers = new Map([
     email: 'ayesha@example.com',
     passwordHash: demoPasswordHash,
     atelier: 'lahore',
+    phone: '',
+    favoritePalette: '',
+    newsletter: false,
   }],
 ]);
 const cartProductCatalog = {
@@ -87,6 +90,28 @@ const carts = new Map([
   }],
 ]);
 const orders = new Map();
+
+function getUserById(userId) {
+  for (const user of registeredUsers.values()) {
+    if (user.id === userId) return user;
+  }
+
+  return null;
+}
+
+function toProfile(user) {
+  return {
+    id: user.id,
+    firstName: user.firstName,
+    lastName: user.lastName,
+    name: `${user.firstName} ${user.lastName}`.trim(),
+    email: user.email,
+    phone: user.phone || '',
+    atelier: user.atelier || 'lahore',
+    favoritePalette: user.favoritePalette || '',
+    newsletter: Boolean(user.newsletter),
+  };
+}
 
 const app = express();
 
@@ -278,6 +303,8 @@ app.post('/api/auth/register', async (req, res) => {
     email: normalizedEmail,
     passwordHash,
     atelier: atelier || 'lahore',
+    phone: '',
+    favoritePalette: '',
     newsletter: Boolean(newsletter),
   };
   registeredUsers.set(normalizedEmail, user);
@@ -296,12 +323,91 @@ app.post('/api/auth/register', async (req, res) => {
   });
 });
 
+app.get('/api/profile', requireAuth, (req, res) => {
+  const user = getUserById(req.user.sub);
+  if (!user) {
+    return res.status(404).json({ status: 'error', message: 'Profile not found' });
+  }
+
+  return res.json({ profile: toProfile(user) });
+});
+
+app.patch('/api/profile', requireAuth, (req, res) => {
+  const user = getUserById(req.user.sub);
+  if (!user) {
+    return res.status(404).json({ status: 'error', message: 'Profile not found' });
+  }
+
+  const {
+    firstName,
+    lastName,
+    email,
+    phone,
+    atelier,
+    favoritePalette,
+    newsletter,
+  } = req.body || {};
+
+  if (typeof firstName !== 'string' || !firstName.trim() || firstName.trim().length > 50) {
+    return res.status(400).json({ status: 'error', message: 'First name is required and must be 50 characters or fewer' });
+  }
+  if (typeof lastName !== 'string' || lastName.trim().length > 50) {
+    return res.status(400).json({ status: 'error', message: 'Last name must be 50 characters or fewer' });
+  }
+  if (
+    typeof email !== 'string'
+    || email.trim().length > 254
+    || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
+  ) {
+    return res.status(400).json({ status: 'error', message: 'Enter a valid email address' });
+  }
+  if (typeof phone !== 'string' || phone.length > 30 || (phone.trim() && !/^[+\d\s().-]{8,30}$/.test(phone.trim()))) {
+    return res.status(400).json({ status: 'error', message: 'Enter a valid phone number' });
+  }
+  if (!['lahore', 'karachi', 'islamabad', 'international'].includes(atelier)) {
+    return res.status(400).json({ status: 'error', message: 'Select a valid preferred atelier' });
+  }
+  if (!['', 'Powder Blue & Sand', 'Blush Pink & Sage', 'Sage Green & Ivory', 'Soft Lavender'].includes(favoritePalette)) {
+    return res.status(400).json({ status: 'error', message: 'Select a valid favorite palette' });
+  }
+  if (typeof newsletter !== 'boolean') {
+    return res.status(400).json({ status: 'error', message: 'Seasonal letters preference must be true or false' });
+  }
+
+  const normalizedEmail = email.trim().toLowerCase();
+  const existingUser = registeredUsers.get(normalizedEmail);
+  if (existingUser && existingUser.id !== user.id) {
+    return res.status(409).json({ status: 'error', message: 'An account with this email already exists' });
+  }
+
+  const updatedUser = {
+    ...user,
+    firstName: firstName.trim(),
+    lastName: lastName.trim(),
+    email: normalizedEmail,
+    phone: phone.trim(),
+    atelier,
+    favoritePalette,
+    newsletter,
+  };
+  registeredUsers.delete(user.email);
+  registeredUsers.set(normalizedEmail, updatedUser);
+
+  const token = jwt.sign(
+    { sub: updatedUser.id, email: updatedUser.email },
+    process.env.JWT_SECRET || 'changeme',
+    { expiresIn: '7d' },
+  );
+
+  return res.json({ status: 'ok', profile: toProfile(updatedUser), token });
+});
+
 app.get('/api/cart', requireAuth, (req, res) => {
   const userId = req.user.sub;
   const cart = carts.get(userId) || { items: [], giftNote: '' };
   const subtotal = cart.items.reduce((sum, item) => sum + item.price * item.quantity, 0);
   const itemCount = cart.items.reduce((sum, item) => sum + item.quantity, 0);
-  const user = registeredUsers.get(req.user.email);
+  const user = getUserById(userId);
 
   res.json({
     cart: {
@@ -483,7 +589,7 @@ app.get('/api/orders/:reference', requireAuth, (req, res) => {
     return res.status(404).json({ status: 'error', message: 'Order not found' });
   }
 
-  const user = registeredUsers.get(req.user.email);
+  const user = getUserById(req.user.sub);
   return res.json({
     order,
     customer: user
@@ -500,7 +606,7 @@ app.get('/api/orders', requireAuth, (req, res) => {
   const sortedOrders = [...customerOrders].sort(
     (first, second) => new Date(second.createdAt) - new Date(first.createdAt),
   );
-  const user = registeredUsers.get(req.user.email);
+  const user = getUserById(req.user.sub);
 
   return res.json({
     orders: sortedOrders,
