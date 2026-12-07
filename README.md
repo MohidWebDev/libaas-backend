@@ -29,6 +29,7 @@ npm start
 The health endpoint is available at `http://localhost:5000/api/health`.
 The admin dashboard is available at `http://localhost:5173/admin` after signing in with the configured admin account.
 Order fulfillment is available at `http://localhost:5173/admin/orders`. Admins can search and filter orders, review order and customer details, and update the fulfillment stage.
+User management is available at `http://localhost:5173/admin/users`. Admins can search accounts, review client profiles, and manage user roles.
 Product management is available at `http://localhost:5173/admin/products`. Admins can add, edit, archive, and restore catalog items; stock is optional and is enforced during cart and checkout when a quantity is set.
 Product images can be uploaded as JPEG, PNG, or WebP (up to 5 MB each, five at a time); files are saved under the ignored `uploads/` directory.
 

@@ -159,6 +159,26 @@ function toAdminOrder(order, userId) {
   };
 }
 
+function toAdminUser(user) {
+  const userOrders = (orders.get(user.id) || [])
+    .filter((order) => order.status !== 'cancelled');
+  return {
+    id: user.id,
+    firstName: user.firstName,
+    lastName: user.lastName,
+    name: `${user.firstName} ${user.lastName}`.trim(),
+    email: user.email,
+    phone: user.phone || '',
+    atelier: user.atelier || 'lahore',
+    favoritePalette: user.favoritePalette || '',
+    newsletter: Boolean(user.newsletter),
+    role: user.role || 'customer',
+    status: user.active === false ? 'inactive' : 'active',
+    orderCount: userOrders.length,
+    orderValue: userOrders.reduce((sum, order) => sum + order.total, 0),
+  };
+}
+
 function toProfile(user) {
   return {
     id: user.id,
@@ -737,6 +757,51 @@ app.patch('/api/admin/orders/:reference', requireAuth, requireAdmin, (req, res) 
   }
 
   return res.json({ status: 'ok', order: toAdminOrder(entry.order, entry.userId) });
+});
+
+app.get('/api/admin/users', requireAuth, requireAdmin, (req, res) => {
+  const users = [...registeredUsers.values()]
+    .map(toAdminUser)
+    .sort((first, second) => first.name.localeCompare(second.name));
+  const clients = users.filter((user) => user.role === 'customer');
+
+  return res.json({
+    users,
+    summary: {
+      total: users.length,
+      clients: clients.length,
+      savedPreferences: clients.filter((user) => user.favoritePalette || user.newsletter).length,
+      atelierTeam: users.filter((user) => user.role === 'staff').length,
+    },
+  });
+});
+
+app.patch('/api/admin/users/:userId/role', requireAuth, requireAdmin, (req, res) => {
+  const role = req.body?.role;
+  if (!['customer', 'staff', 'admin'].includes(role)) {
+    return res.status(400).json({ status: 'error', message: 'Select Client, Atelier Staff, or Admin as the role' });
+  }
+
+  const user = getUserById(req.params.userId);
+  if (!user) {
+    return res.status(404).json({ status: 'error', message: 'User not found' });
+  }
+  if ((user.role || 'customer') === role) {
+    return res.json({ status: 'ok', user: toAdminUser(user) });
+  }
+  if (user.id === req.user.sub) {
+    return res.status(409).json({ status: 'error', message: 'You cannot change your own role' });
+  }
+  if (user.role === 'admin' && role !== 'admin') {
+    const adminCount = [...registeredUsers.values()]
+      .filter((registeredUser) => registeredUser.role === 'admin').length;
+    if (adminCount <= 1) {
+      return res.status(409).json({ status: 'error', message: 'At least one administrator must remain' });
+    }
+  }
+
+  user.role = role;
+  return res.json({ status: 'ok', user: toAdminUser(user) });
 });
 
 app.get('/api/admin/products', requireAuth, requireAdmin, (req, res) => {
