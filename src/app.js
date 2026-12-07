@@ -468,6 +468,25 @@ app.post('/api/orders', requireAuth, (req, res) => {
   return res.status(201).json({ status: 'ok', order });
 });
 
+app.get('/api/orders/:reference', requireAuth, (req, res) => {
+  const customerOrders = orders.get(req.user.sub) || [];
+  const order = customerOrders.find((entry) => entry.reference === req.params.reference);
+  if (!order) {
+    return res.status(404).json({ status: 'error', message: 'Order not found' });
+  }
+
+  const user = registeredUsers.get(req.user.email);
+  return res.json({
+    order,
+    customer: user
+      ? {
+          name: `${user.firstName} ${user.lastName}`.trim(),
+          email: user.email,
+        }
+      : null,
+  });
+});
+
 app.use(notFound);
 app.use(errorHandler);
 
