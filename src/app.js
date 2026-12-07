@@ -8,6 +8,7 @@ const errorHandler = require('./middleware/errorHandler');
 const notFound = require('./middleware/notFound');
 const requireAuth = require('./middleware/requireAuth');
 const createRequireAdmin = require('./middleware/requireAdmin');
+const initialProducts = require('./data/products');
 const demoPasswordHash = bcrypt.hashSync('password123', 10);
 const registeredUsers = new Map([
   ['ayesha@example.com', {
@@ -150,7 +151,109 @@ function toProfile(user) {
 }
 
 const requireAdmin = createRequireAdmin(getUserById);
+const productCatalog = new Map(initialProducts.map((product) => [product.id, { ...product }]));
 const app = express();
+
+function getHoverStyle(colorway) {
+  const normalizedColorway = colorway.toLowerCase();
+  if (normalizedColorway.includes('blue')) return 'hover:bg-powder-blue';
+  if (normalizedColorway.includes('blush') || normalizedColorway.includes('pink')) return 'hover:bg-blush-pink';
+  if (normalizedColorway.includes('lavender') || normalizedColorway.includes('ivory')) return 'hover:bg-soft-lavender';
+  if (normalizedColorway.includes('sand')) return 'hover:bg-sand-beige';
+  return 'hover:bg-sage-green';
+}
+
+function normalizeProductInput(body, currentProduct) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { error: 'Product details are required' };
+  }
+
+  const name = typeof body.name === 'string' ? body.name.trim() : currentProduct?.name || '';
+  const sku = typeof body.sku === 'string' ? body.sku.trim().toUpperCase() : currentProduct?.sku || '';
+  const capsule = typeof body.capsule === 'string' ? body.capsule.trim() : currentProduct?.capsule || '';
+  const category = body.category ?? currentProduct?.category;
+  const fabricType = body.fabricType ?? currentProduct?.fabricType;
+  const material = typeof body.material === 'string' ? body.material.trim() : currentProduct?.material || '';
+  const colorway = typeof body.colorway === 'string' ? body.colorway.trim() : currentProduct?.colorway || '';
+  const description = typeof body.description === 'string'
+    ? body.description.trim()
+    : currentProduct?.description || '';
+  const image = typeof body.image === 'string' ? body.image.trim() : currentProduct?.image || '';
+  const alt = typeof body.alt === 'string' ? body.alt.trim() : currentProduct?.alt || name;
+  const price = body.price === undefined ? currentProduct?.price : body.price;
+  const stock = body.stock === undefined
+    ? currentProduct?.stock ?? null
+    : body.stock;
+  const active = body.active === undefined
+    ? currentProduct?.active ?? true
+    : body.active;
+
+  if (!name || name.length > 100) return { error: 'Name is required and must be 100 characters or fewer' };
+  if (!/^[A-Z0-9][A-Z0-9._-]{1,39}$/.test(sku)) return { error: 'Enter a valid SKU (2–40 letters, numbers, dots, underscores, or hyphens)' };
+  if (!capsule || capsule.length > 80) return { error: 'Capsule is required and must be 80 characters or fewer' };
+  if (!['pret', 'formals'].includes(category)) return { error: 'Select Pret or Formals as the category' };
+  if (!['organza', 'silk', 'cotton', 'lawn', 'other'].includes(fabricType)) return { error: 'Select a valid fabric type' };
+  if (!Number.isSafeInteger(price) || price < 1 || price > 100000000) return { error: 'Price must be a positive whole number' };
+  if (!material || material.length > 140) return { error: 'Material is required and must be 140 characters or fewer' };
+  if (!colorway || colorway.length > 80) return { error: 'Colorway is required and must be 80 characters or fewer' };
+  if (!description || description.length > 1200) return { error: 'Description is required and must be 1,200 characters or fewer' };
+  if (!image || image.length > 2048) return { error: 'A valid product image URL is required' };
+  if (alt.length > 180) return { error: 'Image description must be 180 characters or fewer' };
+  if (stock !== null && (!Number.isSafeInteger(stock) || stock < 0)) return { error: 'Stock must be a non-negative whole number or left blank' };
+  if (typeof active !== 'boolean') return { error: 'Availability must be active or archived' };
+
+  let imageUrl;
+  try {
+    imageUrl = new URL(image);
+  } catch {
+    return { error: 'Enter a valid image URL' };
+  }
+  if (!['http:', 'https:'].includes(imageUrl.protocol)) return { error: 'Image URL must use HTTP or HTTPS' };
+
+  const categories = [category];
+  if (['organza', 'silk'].includes(fabricType)) categories.push(fabricType);
+
+  const product = {
+    ...currentProduct,
+    name,
+    sku,
+    capsule,
+    category,
+    fabricType,
+    categories,
+    price,
+    material,
+    colorway,
+    palette: colorway,
+    description,
+    image,
+    alt: alt || name,
+    stock,
+    active,
+    hover: getHoverStyle(colorway),
+  };
+
+  if (!currentProduct) {
+    product.detailImage = image;
+    product.gallery = [image];
+    product.fabric = material;
+    product.care = 'Please follow the care instructions provided with the garment.';
+    product.delivery = 'Contact the atelier for current delivery and tailoring details.';
+    product.order = Math.max(0, ...[...productCatalog.values()].map((item) => item.order)) + 1;
+  } else if (currentProduct.image !== image) {
+    product.detailImage = image;
+    product.gallery = [image];
+  }
+
+  return { product };
+}
+
+function hasDuplicateSku(sku, exceptId) {
+  const normalizedSku = sku.toLowerCase();
+  return [...productCatalog.values()].some(
+    (product) => product.id !== exceptId && product.sku.toLowerCase() === normalizedSku,
+  );
+}
 
 app.use(cors());
 app.use(express.json());
@@ -161,7 +264,7 @@ app.get('/api/health', (req, res) => {
 });
 
 app.get('/api/home', (req, res) => {
-  res.json({
+  const homeData = {
     heroImage: 'https://lh3.googleusercontent.com/aida/ALJJyrCYlCrBB3L9278BB38jgF0Xnv6ZfnyvBRn8zt54J5QcUIs4COxvUkk4b9dek8wvR9kkD32LaDMqqJJgEQ5ZXZn0nwIxcAeindhv4EMCZPBla3sOI1jV4KMXWwCvzeWWF4XSqxNk6URU_dN_2CjmbK8QzOzM9GsffUFUBUi5VPzzq2Xrzs48Dx8Juqf8E3qUPseUUGYN9JlOS60S9cT59iMlgskT-obb_SZXftmqcJoDGO9B4Thk2BPGSnQBaXcuBg',
     collections: [
       {
@@ -192,74 +295,42 @@ app.get('/api/home', (req, res) => {
         alt: 'Noor Evening Silks lavender raw silk suit',
       },
     ],
-    arrivals: [
-      {
-        id: 'product-1',
-        name: 'Meher Chikankari Set',
-        material: 'Ivory cotton net · Sage threadwork',
-        price: 'PKR 16,500',
-        hoverBackground: 'hover:bg-sage-green',
-        image: 'https://lh3.googleusercontent.com/aida/ALJJyrDgw-VvY_K_cU8sNqGwiuxaj5KSJYy5gsTSL7SC9JzDtHIKTs2UTQddt7UQlgLhK38AKMh33-MbCaoiycadYBUuakUUg9UG-64gOdwEDrKAuqHOoo6HmSxGd-oQ8s7e1mTLp1Wy1Zw7-SEhrZFr6I02U0lZMWCllhVnNfWGuhjel_OfXZSDhIaXxpEtXJL0QQrSAAYgBqTotDjRSLiR-d1BOJ2xGW8jlzu62EKd1-svleI1_F7rny3lvNkOgLs',
-        alt: 'Meher Chikankari Kurta Set',
-      },
-      {
-        id: 'product-2',
-        name: 'Neelum Peshwas',
-        material: 'Powder blue sheer · Gold zari hem',
-        price: 'PKR 24,800',
-        hoverBackground: 'hover:bg-powder-blue',
-        image: 'https://lh3.googleusercontent.com/aida/ALJJyrDA4ZfJOgQK6yKRjX_qF0aSMXNme0kfJkZcvKucyfK1TfGn4dngi7gL9TbY4cXDUvhAdXggb0cxmQgWyMIJ6did13gn8Fue841OMH9h4y5pvHjSRfJd5KO1G-JnEe3yvDHCPUCwYEEBjalFgDZndyBAAbZAfT0p-oXuUjiZVMCedzt3qpBxXtGaWQoE7033ZQQE-j_w11Arq25GdduU6eT8WfsHCV55_yQWxUW1A0JFWR7t2uGGTgpmOk3zJtPV',
-        alt: 'Neelum Organza Peshwas',
-      },
-      {
-        id: 'product-3',
-        name: 'Zoya Raw Silk Ensemble',
-        material: 'Blush silk · Scalloped dupatta',
-        price: 'PKR 21,200',
-        hoverBackground: 'hover:bg-blush-pink',
-        image: 'https://lh3.googleusercontent.com/aida/ALJJyrAtQILTboCnQLV04HnEprlvqx-9-xUGtEy8VEHyQCC9lRJiU2RNtoT-EzpfAjkXyoUWVkG78Ee0YxpoqXDtQmQ7NU_GAcWvcTQ7uJ2HDPWA3oUHU93H0XXDWicJJhaXglUTKf9BzUEfF7OhBFdtyMWwGTwnvaQEJxyncyblnBDpuxJ89P8ePTUS-2syeG5cKkHE6lAU_9icqN49ieiGnx7sXm1vyFOYgFb6w9TImtWNAJTpi0IH-ACBY3aK3G8HBw',
-        alt: 'Zoya Raw Silk Ensemble',
-      },
-      {
-        id: 'product-4',
-        name: 'Ayla Silk Kaftan',
-        material: 'Soft lavender · Ivory resham motif',
-        price: 'PKR 19,400',
-        hoverBackground: 'hover:bg-soft-lavender',
-        image: 'https://lh3.googleusercontent.com/aida/ALJJyrAEy6Kf45JR7-z8I6ILx13sbBYj8pBOUXCC3HY4bpg6StfgF0ZHQmNAwOe2ip86vKtBrEttqHEEeqzE7sxuvJ_oRBVGAWKIJVIxpwwVIwCMjGvX6lbL8q5-wpU4ogcAQuoAWemli3CGaWO5lewYs0hlC9uoQ52KRKBaeQk0XkDg33WujfWpWOm2xA1v3DKevAyDNoNhj5C-jA32l2IynL7cW95PSU43Odw4HT1Aoz8_2YMP-ybykpLCu0uGUnKveHU0',
-        alt: 'Ayla Silk Kaftan',
-      },
-    ],
+    arrivals: [],
     atelierImage: 'https://lh3.googleusercontent.com/aida/ALJJyrAtCfcuLGqtUef-vGCCyXyR3NRAO9_JWrkFp9Osdxt4taD4U6KcTCnNl14ZT1dSWKA-QtZRNPyauyEkl5uPP9hJuOOA9IFDu20jDOsdUIOXnP6LcZ86mrrUwsMe5YniyDhUguKV-OHmHvDyTrIXYsmk71LBMdvogt3sB57447gJygGQzWGSD5iCmIwp8aqHZWVNEBt1DetRx0tea8CNhxPPrYZ21HeR_VqigGjaD8wPcTwzm2WLDKM0r_KrzsnVKAKj',
-  });
+  };
+  homeData.arrivals = [...productCatalog.values()]
+    .filter((product) => product.active)
+    .sort((first, second) => first.order - second.order)
+    .slice(0, 4)
+    .map((product) => ({
+      id: product.id,
+      name: product.name,
+      material: product.material,
+      price: `PKR ${product.price.toLocaleString('en-PK')}`,
+      hoverBackground: product.hover,
+      image: product.image,
+      alt: product.alt,
+    }));
+
+  return res.json(homeData);
 });
 
   app.get('/api/products', (req, res) => {
-    const products = [
-      { id: 'product-1', categories: ['pret'], price: 16500, order: 1, name: 'Meher Chikankari Set', material: 'Ivory cotton net · Sage threadwork', hover: 'hover:bg-sage-green', image: 'https://lh3.googleusercontent.com/aida/ALJJyrDgw-VvY_K_cU8sNqGwiuxaj5KSJYy5gsTSL7SC9JzDtHIKTs2UTQddt7UQlgLhK38AKMh33-MbCaoiycadYBUuakUUg9UG-64gOdwEDrKAuqHOoo6HmSxGd-oQ8s7e1mTLp1Wy1Zw7-SEhrZFr6I02U0lZMWCllhVnNfWGuhjel_OfXZSDhIaXxpEtXJL0QQrSAAYgBqTotDjRSLiR-d1BOJ2xGW8jlzu62EKd1-svleI1_F7rny3lvNkOgLs', alt: 'Meher Chikankari Set in ivory cotton net with sage green threadwork' },
-      { id: 'product-2', categories: ['formals', 'organza'], price: 24800, order: 2, name: 'Neelum Peshwas', material: 'Powder blue organza · Gold zari', hover: 'hover:bg-powder-blue', image: 'https://lh3.googleusercontent.com/aida/ALJJyrDA4ZfJOgQK6yKRjX_qF0aSMXNme0kfJkZcvKucyfK1TfGn4dngi7gL9TbY4cXDUvhAdXggb0cxmQgWyMIJ6did13gn8Fue841OMH9h4y5pvHjSRfJd5KO1G-JnEe3yvDHCPUCwYEEBjalFgDZndyBAAbZAfT0p-oXuUjiZVMCedzt3qpBxXtGaWQoE7033ZQQE-j_w11Arq25GdduU6eT8WfsHCV55_yQWxUW1A0JFWR7t2uGGTgpmOk3zJtPV', alt: 'Neelum Peshwas in powder blue sheer organza with muted gold zari hem' },
-      { id: 'product-3', categories: ['formals', 'silk'], price: 21200, order: 3, name: 'Zoya Raw Silk Suit', material: 'Blush silk · Scalloped dupatta', hover: 'hover:bg-blush-pink', image: 'https://lh3.googleusercontent.com/aida/ALJJyrCHlKKD2UXKJSaRM2yCiBOqON73ojmu8ctNGrttW6IJ8F1G7NERaO1hczUtEQ8RLFqrnyIiU59Yr6oNFSi4gN5RXRnJglO-IWcI3_lXk4mUxNnw8OZFLPabQ3ICz07ZEymCuTFuLGYesBJRtxV8riXdnHS_wnXVgoMXauRaoMmAn2Pq4iEuipnb1hGSbHFKjnhFwU1Ry-wnhMFsKBWMbKriZknPRkdFok1i9PidjxNZ3G5oRJl4yQX4gkraJFg95A', alt: 'Zoya Raw Silk Suit in blush pink with scalloped organza dupatta' },
-      { id: 'product-4', categories: ['pret', 'silk'], price: 19400, order: 4, name: 'Ayla Silk Kaftan', material: 'Soft lavender · Ivory resham', hover: 'hover:bg-soft-lavender', image: 'https://lh3.googleusercontent.com/aida/ALJJyrAEy6Kf45JR7-z8I6ILx13sbBYj8pBOUXCC3HY4bpg6StfgF0ZHQmNAwOe2ip86vKtBrEttqHEEeqzE7sxuvJ_oRBVGAWKIJVIxpwwVIwCMjGvX6lbL8q5-wpU4ogcAQuoAWemli3CGaWO5lewYs0hlC9uoQ52KRKBaeQk0XkDg33WujfWpWOm2xA1v3DKevAyDNoNhj5C-jA32l2IynL7cW95PSU43Odw4HT1Aoz8_2YMP-ybykpLCu0uGUnKveHU0', alt: 'Ayla Silk Kaftan in soft lavender with ivory resham motif' },
-      { id: 'product-5', categories: ['formals', 'organza'], price: 27500, order: 5, name: 'Gulnar Anarkali', material: 'Sage organza · Blush resham', hover: 'hover:bg-sage-green', image: 'https://lh3.googleusercontent.com/aida/ALJJyrAKMWkWKNVbqoTKLkSCRaVxxsq8jAfBNwaQfDwvoXKiS9U2F8fBWOyJyYb8WkGforogmEhsRkoccnPvCR7t-siPZXsKfo1ElPKIAUGY1f_pI2jEVRy5uyo__ItamtZdg8OAaJYV38FJGzJ9gGOdRtR9TG3Ec7J-e7uQ_2PYyW3dHsMkVIzHWeTfzoXshIfcxd4GmUV8js12H_nReYwkVMcxrZPHaajgI6fIdTH0rNbsciglN6VMaB2NQI4dgUSx3w', alt: 'Gulnar Anarkali in sage green sheer organza with blush floral resham' },
-      { id: 'product-6', categories: ['pret', 'silk'], price: 18200, order: 6, name: 'Sahil Silk Kurta', material: 'Sand raw silk · Powder blue trim', hover: 'hover:bg-sand-beige', image: 'https://lh3.googleusercontent.com/aida/ALJJyrAE9NqD66Jl7oXHXNK285gnrHMwFPwbadsL8XHXHw_6mnrSHDFGoD89H8TWHdI-vFdiHeFqXGcZCKQycfBic5UxL9OnAi-cgX1zq4WtFOABWl5iDiMM1JcBrv0NUAJ7DIo9B2rSq1xGgpBYls1kwy5QkXVu58l0_WJXTbRBoJlMuDv8UoiWsM-AVpPe4LCENE6ouWaccWUMJebzXZHam1PpQDt3m9FfoKUlPZw2WeZV3DaoUKP3_ewcUdCkhQY', alt: 'Sahil Silk Kurta in sand beige raw silk with powder blue piping' },
-      { id: 'product-7', categories: ['formals', 'organza'], price: 23900, order: 7, name: 'Ruhani Angarkha', material: 'Blush cotton silk · Gold tilla', hover: 'hover:bg-blush-pink', image: 'https://lh3.googleusercontent.com/aida/ALJJyrB3SXzMH8_kVyBot7TfLKBVFx7HegLOdaUZEtpI-wHCz1_4YtFMvw-nQrPQn8kd_-cDdsY3LoSZKXCzSgNezMBq8ZksVP3TEymAGydQFBtrw1IdkfjfXBMFbVRGWDr4325wU_TZMm6jfXcYUwNNQemrD_HF5cy6fWWFG9--YpkQL4SLw4UK7umHxKI4nZ7yJL0VFnAm9omGSFKUyJowNfMuIpJjMtateDpbEEUiCAQloS_5jjaGTYPqPAOQ2cvt0aw', alt: 'Ruhani Angarkha in blush pink cotton silk with muted gold tilla neckline' },
-      { id: 'product-8', categories: ['pret'], price: 14800, order: 8, name: 'Noor Choga Kurta', material: 'Ivory lawn · Lavender threadwork', hover: 'hover:bg-soft-lavender', image: 'https://lh3.googleusercontent.com/aida/ALJJyrCcwy3E9XUXS4qxvAuqFglbqf6WVcxO8vBrktKuc0izBV3gQY_-YXYjdl-x3UIBxeIleXeOjdlFnd83mooc9ZfVoOUzdn6VCIft7UkFHjcWUvr0EU4Cu5A61lSl-nje8tsKuIG_AsG2uhdMxbXRa9R9ICqNCMMXOmJO0kd3KlOospFnbL-_KItviXxglZUH90kJ5aYDjmBqC7E5b4ImBinnn8nHNxIq46ETWEo2U_M__Buzrfl3Jo6hJw5rUeM', alt: 'Noor Choga Kurta in ivory textured lawn with soft lavender geometric threadwork' },
-    ];
-
-    res.json({ products });
+    const products = [...productCatalog.values()]
+      .filter((product) => product.active)
+      .sort((first, second) => first.order - second.order);
+    return res.json({ products });
   });
 
-app.get('/api/products/:productId', (req, res) => {
-  const details = {
-    'product-1': { name: 'Meher Chikankari Set', price: 16500, sku: 'LB-SS26-008', category: 'Pret', colorway: 'Ivory & Sage', description: 'A refined cotton-net set finished with delicate sage-green chikankari threadwork.', image: 'https://lh3.googleusercontent.com/aida/ALJJyrDgw-VvY_K_cU8sNqGwiuxaj5KSJYy5gsTSL7SC9JzDtHIKTs2UTQddt7UQlgLhK38AKMh33-MbCaoiycadYBUuakUUg9UG-64gOdwEDrKAuqHOoo6HmSxGd-oQ8s7e1mTLp1Wy1Zw7-SEhrZFr6I02U0lZMWCllhVnNfWGuhjel_OfXZSDhIaXxpEtXJL0QQrSAAYgBqTotDjRSLiR-d1BOJ2xGW8jlzu62EKd1-svleI1_F7rny3lvNkOgLs' },
-    'product-2': {
-      name: 'Neelum Peshwas',
-      price: 24800,
-      sku: 'LB-SS26-014',
-      category: 'Formals',
-      palette: 'Powder Blue & Sand Beige',
-      description: 'Cut in twelve airy panels of pure powder blue silk organza, finished with a hand-worked muted gold zari border and paired with a sand beige raw silk trouser.',
+  app.get('/api/products/:productId', (req, res) => {
+    const product = productCatalog.get(req.params.productId);
+    if (!product || !product.active) {
+      return res.status(404).json({ status: 'error', message: 'Product not found' });
+    }
+
+    const detailExtras = product.id === 'product-2' ? {
       image: 'https://lh3.googleusercontent.com/aida/ALJJyrDJ9XnhPiIMJ2ooF8UI96mbKam3rkXl-k3X5Zgwbv0bI_c0MMTIgAAlVHbVx5xzxv5ip4hiZsxdrRbde1BqSO50GjG6vahBZ44EhdHsEDiuuPp4lczkJ5SM_fyK2AoCt5fI3fnOYG-2SIQaXOXgag9Uz2tSVqXa87ySTExeF0cShADM4BJ-SQXsm3SnWtTrytJD8A0seZAOvPICA0GqSwxb2AmsyKJrlyj6YOOqrsTXeycNmb40On-O1RAOPV77',
+      palette: 'Powder Blue & Sand Beige',
       gallery: [
         'https://lh3.googleusercontent.com/aida/ALJJyrDJ9XnhPiIMJ2ooF8UI96mbKam3rkXl-k3X5Zgwbv0bI_c0MMTIgAAlVHbVx5xzxv5ip4hiZsxdrRbde1BqSO50GjG6vahBZ44EhdHsEDiuuPp4lczkJ5SM_fyK2AoCt5fI3fnOYG-2SIQaXOXgag9Uz2tSVqXa87ySTExeF0cShADM4BJ-SQXsm3SnWtTrytJD8A0seZAOvPICA0GqSwxb2AmsyKJrlyj6YOOqrsTXeycNmb40On-O1RAOPV77',
         'https://lh3.googleusercontent.com/aida/ALJJyrBKJWeUuDxv-RZMcqF7rjVnv963ixeu2MY-EmSBzmbLEDaqTEbzprKP44S3TwYufB2XoAc7K_WWqQGg2MH1xR0cIIgFOHCQLqPE53RLWkDZ381W-BJtUSJ9fR6J6jyEfzV3WlYsettNNsD0QYHp9yC3qwdP4XYjuT-ZmLgICiKjAMSu94oJN0pFlcWIt0r47SyK4s2GFfcoQpDO_sGKBId4rU1CYYvG166DwN8QpIBhT6XLMOnxPwjR9nP0qqYfdOONA58zYA',
@@ -269,20 +340,23 @@ app.get('/api/products/:productId', (req, res) => {
       fabric: '100% pure silk organza peshwas with sand beige raw silk inner slip and tailored trouser. Finished with hand-applied muted gold zari and botanical resham along the hem and sleeves.',
       care: 'Specialist dry clean only. Store folded in the accompanying unbleached muslin garment bag away from direct sunlight.',
       delivery: 'Crafted to order in 7 to 10 working days. Complimentary bespoke length and sleeve adjustments are available at our Lahore, Karachi, and Islamabad ateliers.',
-    },
-    'product-3': { name: 'Zoya Raw Silk Suit', price: 21200, sku: 'LB-SS26-019', category: 'Formals', colorway: 'Blush Pink', description: 'Blush raw silk with a scalloped organza dupatta and understated formal detailing.', image: 'https://lh3.googleusercontent.com/aida/ALJJyrCHlKKD2UXKJSaRM2yCiBOqON73ojmu8ctNGrttW6IJ8F1G7NERaO1hczUtEQ8RLFqrnyIiU59Yr6oNFSi4gN5RXRnJglO-IWcI3_lXk4mUxNnw8OZFLPabQ3ICz07ZEymCuTFuLGYesBJRtxV8riXdnHS_wnXVgoMXauRaoMmAn2Pq4iEuipnb1hGSbHFKjnhFwU1Ry-wnhMFsKBWMbKriZknPRkdFok1i9PidjxNZ3G5oRJl4yQX4gkraJFg95A' },
-    'product-4': { name: 'Ayla Silk Kaftan', price: 19400, sku: 'LB-SS26-022', category: 'Pret', colorway: 'Soft Lavender', description: 'A soft lavender silk kaftan with delicate ivory resham motifs.', image: 'https://lh3.googleusercontent.com/aida/ALJJyrAEy6Kf45JR7-z8I6ILx13sbBYj8pBOUXCC3HY4bpg6StfgF0ZHQmNAwOe2ip86vKtBrEttqHEEeqzE7sxuvJ_oRBVGAWKIJVIxpwwVIwCMjGvX6lbL8q5-wpU4ogcAQuoAWemli3CGaWO5lewYs0hlC9uoQ52KRKBaeQk0XkDg33WujfWpWOm2xA1v3DKevAyDNoNhj5C-jA32l2IynL7cW95PSU43Odw4HT1Aoz8_2YMP-ybykpLCu0uGUnKveHU0' },
-    'product-5': { name: 'Gulnar Anarkali', price: 27500, sku: 'LB-SS26-025', category: 'Formals', colorway: 'Sage Green', description: 'A flowing sage-green organza Anarkali with blush botanical resham.', image: 'https://lh3.googleusercontent.com/aida/ALJJyrAKMWkWKNVbqoTKLkSCRaVxxsq8jAfBNwaQfDwvoXKiS9U2F8fBWOyJyYb8WkGforogmEhsRkoccnPvCR7t-siPZXsKfo1ElPKIAUGY1f_pI2jEVRy5uyo__ItamtZdg8OAaJYV38FJGzJ9gGOdRtR9TG3Ec7J-e7uQ_2PYyW3dHsMkVIzHWeTfzoXshIfcxd4GmUV8js12H_nReYwkVMcxrZPHaajgI6fIdTH0rNbsciglN6VMaB2NQI4dgUSx3w' },
-    'product-6': { name: 'Sahil Silk Kurta', price: 18200, sku: 'LB-SS26-028', category: 'Pret', colorway: 'Sand Beige', description: 'A sand raw-silk kurta accented with precise powder-blue trim.', image: 'https://lh3.googleusercontent.com/aida/ALJJyrAE9NqD66Jl7oXHXNK285gnrHMwFPwbadsL8XHXHw_6mnrSHDFGoD89H8TWHdI-vFdiHeFqXGcZCKQycfBic5UxL9OnAi-cgX1zq4WtFOABWl5iDiMM1JcBrv0NUAJ7DIo9B2rSq1xGgpBYls1kwy5QkXVu58l0_WJXTbRBoJlMuDv8UoiWsM-AVpPe4LCENE6ouWaccWUMJebzXZHam1PpQDt3m9FfoKUlPZw2WeZV3DaoUKP3_ewcUdCkhQY' },
-    'product-7': { name: 'Ruhani Angarkha', price: 23900, sku: 'LB-SS26-031', category: 'Formals', colorway: 'Blush Pink', description: 'Blush cotton silk with a muted gold tilla neckline and graceful Angarkha panels.', image: 'https://lh3.googleusercontent.com/aida/ALJJyrB3SXzMH8_kVyBot7TfLKBVFx7HegLOdaUZEtpI-wHCz1_4YtFMvw-nQrPQn8kd_-cDdsY3LoSZKXCzSgNezMBq8ZksVP3TEymAGydQFBtrw1IdkfjfXBMFbVRGWDr4325wU_TZMm6jfXcYUwNNQemrD_HF5cy6fWWFG9--YpkQL4SLw4UK7umHxKI4nZ7yJL0VFnAm9omGSFKUyJowNfMuIpJjMtateDpbEEUiCAQloS_5jjaGTYPqPAOQ2cvt0aw' },
-    'product-8': { name: 'Noor Choga Kurta', price: 14800, sku: 'LB-SS26-034', category: 'Pret', colorway: 'Ivory & Lavender', description: 'Ivory textured lawn decorated with soft lavender geometric threadwork.', image: 'https://lh3.googleusercontent.com/aida/ALJJyrCcwy3E9XUXS4qxvAuqFglbqf6WVcxO8vBrktKuc0izBV3gQY_-YXYjdl-x3UIBxeIleXeOjdlFnd83mooc9ZfVoOUzdn6VCIft7UkFHjcWUvr0EU4Cu5A61lSl-nje8tsKuIG_AsG2uhdMxbXRa9R9ICqNCMMXOmJO0kd3KlOospFnbL-_KItviXxglZUH90kJ5aYDjmBqC7E5b4ImBinnn8nHNxIq46ETWEo2U_M__Buzrfl3Jo6hJw5rUeM' },
-  };
+    } : {};
+    const image = product.detailImage || detailExtras.image || product.image;
 
-  const product = details[req.params.productId];
-  if (!product) return res.status(404).json({ status: 'error', message: 'Product not found' });
-  return res.json({ product });
-});
-
+    return res.json({
+      product: {
+        ...detailExtras,
+        ...product,
+        category: product.category === 'pret' ? 'Pret' : 'Formals',
+        palette: product.palette || detailExtras.palette || product.colorway,
+        image,
+        gallery: product.gallery || detailExtras.gallery || [image],
+        fabric: product.fabric || detailExtras.fabric || product.material,
+        care: product.care || detailExtras.care || 'Please follow the care instructions provided with the garment.',
+        delivery: product.delivery || detailExtras.delivery || 'Contact the atelier for current delivery and tailoring details.',
+      },
+    });
+  });
 app.post('/api/auth/login', async (req, res) => {
   const { email, password } = req.body;
 
@@ -528,15 +602,89 @@ app.get('/api/admin/dashboard', requireAuth, requireAdmin, (req, res) => {
     })),
     topSilhouettes,
     tracking: {
-      inventory: false,
+      inventory: [...productCatalog.values()].some((product) => product.stock !== null),
       fittings: false,
     },
   });
 });
 
+app.get('/api/admin/products', requireAuth, requireAdmin, (req, res) => {
+  const products = [...productCatalog.values()]
+    .sort((first, second) => first.order - second.order);
+  const activeProducts = products.filter((product) => product.active);
+
+  return res.json({
+    products,
+    summary: {
+      active: activeProducts.length,
+      lowStock: activeProducts.filter((product) => product.stock !== null && product.stock <= 5).length,
+      untracked: activeProducts.filter((product) => product.stock === null).length,
+      capsules: new Set(activeProducts.map((product) => product.capsule)).size,
+    },
+  });
+});
+
+app.post('/api/admin/products', requireAuth, requireAdmin, (req, res) => {
+  const { product, error } = normalizeProductInput(req.body);
+  if (error) {
+    return res.status(400).json({ status: 'error', message: error });
+  }
+  if (hasDuplicateSku(product.sku)) {
+    return res.status(409).json({ status: 'error', message: 'A product with this SKU already exists' });
+  }
+
+  product.id = `product-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+  productCatalog.set(product.id, product);
+  return res.status(201).json({ status: 'ok', product });
+});
+
+app.patch('/api/admin/products/:productId', requireAuth, requireAdmin, (req, res) => {
+  const currentProduct = productCatalog.get(req.params.productId);
+  if (!currentProduct) {
+    return res.status(404).json({ status: 'error', message: 'Product not found' });
+  }
+
+  const { product, error } = normalizeProductInput(req.body, currentProduct);
+  if (error) {
+    return res.status(400).json({ status: 'error', message: error });
+  }
+  if (hasDuplicateSku(product.sku, currentProduct.id)) {
+    return res.status(409).json({ status: 'error', message: 'A product with this SKU already exists' });
+  }
+
+  product.id = currentProduct.id;
+  productCatalog.set(product.id, product);
+  return res.json({ status: 'ok', product });
+});
+
+app.delete('/api/admin/products/:productId', requireAuth, requireAdmin, (req, res) => {
+  const product = productCatalog.get(req.params.productId);
+  if (!product) {
+    return res.status(404).json({ status: 'error', message: 'Product not found' });
+  }
+
+  const archivedProduct = { ...product, active: false };
+  productCatalog.set(product.id, archivedProduct);
+  return res.json({ status: 'ok', product: archivedProduct });
+});
+
 app.get('/api/cart', requireAuth, (req, res) => {
   const userId = req.user.sub;
   const cart = carts.get(userId) || { items: [], giftNote: '' };
+  cart.items = cart.items.map((item) => {
+    const product = productCatalog.get(item.productId);
+    if (!product) return item;
+    return {
+      ...item,
+      ...product,
+      id: item.id,
+      productId: item.productId,
+      color: item.color,
+      size: item.size,
+      quantity: item.quantity,
+      note: item.note,
+    };
+  });
   const subtotal = cart.items.reduce((sum, item) => sum + item.price * item.quantity, 0);
   const itemCount = cart.items.reduce((sum, item) => sum + item.quantity, 0);
   const user = getUserById(userId);
@@ -559,12 +707,13 @@ app.get('/api/cart', requireAuth, (req, res) => {
 
 app.post('/api/cart/items', requireAuth, (req, res) => {
   const { productId, color, size } = req.body;
-  const product = Object.prototype.hasOwnProperty.call(cartProductCatalog, productId)
-    ? cartProductCatalog[productId]
-    : null;
+  const product = productCatalog.get(productId);
 
   if (!product) {
     return res.status(404).json({ status: 'error', message: 'Product not found' });
+  }
+  if (!product.active) {
+    return res.status(409).json({ status: 'error', message: 'This silhouette is no longer available' });
   }
   if (typeof color !== 'string' || !color.trim() || typeof size !== 'string' || !size.trim()) {
     return res.status(400).json({ status: 'error', message: 'Color and size are required' });
@@ -578,8 +727,17 @@ app.post('/api/cart/items', requireAuth, (req, res) => {
     (item) => item.productId === productId && item.color === normalizedColor && item.size === normalizedSize,
   );
 
+  const requestedQuantity = (existing?.quantity || 0) + 1;
+  if (product.stock !== null && requestedQuantity > product.stock) {
+    return res.status(409).json({ status: 'error', message: 'There is not enough stock available for this quantity' });
+  }
+
   if (existing) {
-    existing.quantity = Math.min(existing.quantity + 1, 99);
+    Object.assign(existing, product);
+    existing.id = `${productId}|${normalizedColor}|${normalizedSize}`;
+    existing.color = normalizedColor;
+    existing.size = normalizedSize;
+    existing.quantity = Math.min(requestedQuantity, 99);
   } else {
     cart.items.push({
       id: `${productId}|${normalizedColor}|${normalizedSize}`,
@@ -606,6 +764,13 @@ app.patch('/api/cart/items/:itemId', requireAuth, (req, res) => {
   const item = cart.items.find((entry) => entry.id === req.params.itemId);
   if (!item) {
     return res.status(404).json({ status: 'error', message: 'Cart item not found' });
+  }
+  const product = productCatalog.get(item.productId);
+  if (!product || !product.active) {
+    return res.status(409).json({ status: 'error', message: 'This silhouette is no longer available' });
+  }
+  if (product.stock !== null && quantity > product.stock) {
+    return res.status(409).json({ status: 'error', message: 'There is not enough stock available for this quantity' });
   }
 
   item.quantity = quantity;
@@ -688,6 +853,35 @@ app.post('/api/orders', requireAuth, (req, res) => {
     return res.status(409).json({ status: 'error', message: 'Your shopping bag is empty' });
   }
 
+  const stockRequested = new Map();
+  const currentItems = cart.items.map((item) => {
+    const product = productCatalog.get(item.productId);
+    if (!product || !product.active) {
+      return null;
+    }
+    stockRequested.set(product.id, (stockRequested.get(product.id) || 0) + item.quantity);
+    return {
+      ...item,
+      ...product,
+      id: item.id,
+      productId: item.productId,
+      color: item.color,
+      size: item.size,
+      quantity: item.quantity,
+      note: item.note,
+    };
+  });
+  if (currentItems.some((item) => item === null)) {
+    return res.status(409).json({ status: 'error', message: 'Your bag includes a silhouette that is no longer available' });
+  }
+  cart.items = currentItems;
+  for (const [productId, requested] of stockRequested) {
+    const product = productCatalog.get(productId);
+    if (product.stock !== null && requested > product.stock) {
+      return res.status(409).json({ status: 'error', message: `Not enough stock remains for ${product.name}` });
+    }
+  }
+
   const subtotal = cart.items.reduce((sum, item) => sum + item.price * item.quantity, 0);
   if (paymentMethod === 'cod' && subtotal > 100000) {
     return res.status(400).json({ status: 'error', message: 'Cash on delivery is available for orders up to PKR 100,000' });
@@ -709,6 +903,12 @@ app.post('/api/orders', requireAuth, (req, res) => {
   const customerOrders = orders.get(userId) || [];
   customerOrders.push(order);
   orders.set(userId, customerOrders);
+  for (const [productId, requested] of stockRequested) {
+    const product = productCatalog.get(productId);
+    if (product.stock !== null) {
+      productCatalog.set(productId, { ...product, stock: product.stock - requested });
+    }
+  }
   carts.delete(userId);
 
   return res.status(201).json({ status: 'ok', order });
