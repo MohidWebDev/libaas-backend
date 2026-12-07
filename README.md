@@ -29,5 +29,6 @@ npm start
 The health endpoint is available at `http://localhost:5000/api/health`.
 The admin dashboard is available at `http://localhost:5173/admin` after signing in with the configured admin account.
 Product management is available at `http://localhost:5173/admin/products`. Admins can add, edit, archive, and restore catalog items; stock is optional and is enforced during cart and checkout when a quantity is set.
+Product images can be uploaded as JPEG, PNG, or WebP (up to 5 MB each, five at a time); files are saved under the ignored `uploads/` directory.
 
-Product catalog changes, stock, dashboard order data, and client data currently use in-memory storage and reset when the backend restarts. Products without a stock quantity are treated as made-to-order/untracked. Fitting bookings are not tracked.
+Product catalog changes, stock, dashboard order data, and client data currently use in-memory storage and reset when the backend restarts. Uploaded image files persist locally, but the catalog records referencing them do not. Products without a stock quantity are treated as made-to-order/untracked. Fitting bookings are not tracked.

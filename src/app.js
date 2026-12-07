@@ -4,10 +4,13 @@ const morgan = require('morgan');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const errorHandler = require('./middleware/errorHandler');
 const notFound = require('./middleware/notFound');
 const requireAuth = require('./middleware/requireAuth');
 const createRequireAdmin = require('./middleware/requireAdmin');
+const uploadProductImages = require('./middleware/uploadProductImages');
 const initialProducts = require('./data/products');
 const demoPasswordHash = bcrypt.hashSync('password123', 10);
 const registeredUsers = new Map([
@@ -152,7 +155,10 @@ function toProfile(user) {
 
 const requireAdmin = createRequireAdmin(getUserById);
 const productCatalog = new Map(initialProducts.map((product) => [product.id, { ...product }]));
+const defaultProductSizes = ['XS', 'S', 'M', 'L', 'Custom'];
 const app = express();
+const productImageDirectory = path.resolve(__dirname, '../uploads/products');
+fs.mkdirSync(productImageDirectory, { recursive: true });
 
 function getHoverStyle(colorway) {
   const normalizedColorway = colorway.toLowerCase();
@@ -161,6 +167,28 @@ function getHoverStyle(colorway) {
   if (normalizedColorway.includes('lavender') || normalizedColorway.includes('ivory')) return 'hover:bg-soft-lavender';
   if (normalizedColorway.includes('sand')) return 'hover:bg-sand-beige';
   return 'hover:bg-sage-green';
+}
+
+function getImageFileType(buffer) {
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return { extension: '.jpg', mimeType: 'image/jpeg' };
+  }
+  if (buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+    return { extension: '.png', mimeType: 'image/png' };
+  }
+  if (buffer.length >= 12 && buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP') {
+    return { extension: '.webp', mimeType: 'image/webp' };
+  }
+  return null;
+}
+
+function isHttpUrl(value) {
+  if (typeof value !== 'string' || !value) return false;
+  try {
+    return ['http:', 'https:'].includes(new URL(value).protocol);
+  } catch {
+    return false;
+  }
 }
 
 function normalizeProductInput(body, currentProduct) {
@@ -179,6 +207,19 @@ function normalizeProductInput(body, currentProduct) {
     ? body.description.trim()
     : currentProduct?.description || '';
   const image = typeof body.image === 'string' ? body.image.trim() : currentProduct?.image || '';
+  const submittedGallery = body.gallery === undefined
+    ? currentProduct?.gallery && image === currentProduct.image
+      ? currentProduct.gallery
+      : currentProduct && image === currentProduct.image
+        ? undefined
+        : [image]
+    : body.gallery;
+  const gallery = Array.isArray(submittedGallery)
+    ? submittedGallery.map((item) => typeof item === 'string' ? item.trim() : '')
+    : submittedGallery;
+  const sizes = body.sizes === undefined
+    ? currentProduct?.sizes || defaultProductSizes
+    : body.sizes;
   const alt = typeof body.alt === 'string' ? body.alt.trim() : currentProduct?.alt || name;
   const price = body.price === undefined ? currentProduct?.price : body.price;
   const stock = body.stock === undefined
@@ -198,17 +239,28 @@ function normalizeProductInput(body, currentProduct) {
   if (!colorway || colorway.length > 80) return { error: 'Colorway is required and must be 80 characters or fewer' };
   if (!description || description.length > 1200) return { error: 'Description is required and must be 1,200 characters or fewer' };
   if (!image || image.length > 2048) return { error: 'A valid product image URL is required' };
+  if (!isHttpUrl(image)) return { error: 'Enter a valid product image URL' };
+  if (gallery !== undefined && (
+    !Array.isArray(gallery)
+    || gallery.length < 1
+    || gallery.length > 5
+    || gallery.some((imageUrl) => !imageUrl || imageUrl.length > 2048 || !isHttpUrl(imageUrl))
+  )) {
+    return { error: 'Add between one and five valid product images' };
+  }
+  if (gallery && gallery[0] !== image) return { error: 'The first gallery image must be the primary image' };
+  if (
+    !Array.isArray(sizes)
+    || sizes.length < 1
+    || sizes.length > 5
+    || new Set(sizes).size !== sizes.length
+    || sizes.some((size) => !['XS', 'S', 'M', 'L', 'Custom'].includes(size))
+  ) {
+    return { error: 'Select at least one valid size' };
+  }
   if (alt.length > 180) return { error: 'Image description must be 180 characters or fewer' };
   if (stock !== null && (!Number.isSafeInteger(stock) || stock < 0)) return { error: 'Stock must be a non-negative whole number or left blank' };
   if (typeof active !== 'boolean') return { error: 'Availability must be active or archived' };
-
-  let imageUrl;
-  try {
-    imageUrl = new URL(image);
-  } catch {
-    return { error: 'Enter a valid image URL' };
-  }
-  if (!['http:', 'https:'].includes(imageUrl.protocol)) return { error: 'Image URL must use HTTP or HTTPS' };
 
   const categories = [category];
   if (['organza', 'silk'].includes(fabricType)) categories.push(fabricType);
@@ -224,6 +276,7 @@ function normalizeProductInput(body, currentProduct) {
     price,
     material,
     colorway,
+    sizes,
     palette: colorway,
     description,
     image,
@@ -232,6 +285,7 @@ function normalizeProductInput(body, currentProduct) {
     active,
     hover: getHoverStyle(colorway),
   };
+  if (gallery) product.gallery = gallery;
 
   if (!currentProduct) {
     product.detailImage = image;
@@ -242,7 +296,6 @@ function normalizeProductInput(body, currentProduct) {
     product.order = Math.max(0, ...[...productCatalog.values()].map((item) => item.order)) + 1;
   } else if (currentProduct.image !== image) {
     product.detailImage = image;
-    product.gallery = [image];
   }
 
   return { product };
@@ -258,6 +311,7 @@ function hasDuplicateSku(sku, exceptId) {
 app.use(cors());
 app.use(express.json());
 app.use(morgan('dev'));
+app.use('/uploads/products', express.static(productImageDirectory, { index: false, dotfiles: 'deny' }));
 
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok' });
@@ -347,6 +401,7 @@ app.get('/api/home', (req, res) => {
       product: {
         ...detailExtras,
         ...product,
+        sizes: product.sizes || defaultProductSizes,
         category: product.category === 'pret' ? 'Pret' : 'Formals',
         palette: product.palette || detailExtras.palette || product.colorway,
         image,
@@ -624,6 +679,26 @@ app.get('/api/admin/products', requireAuth, requireAdmin, (req, res) => {
   });
 });
 
+app.post('/api/admin/products/images', requireAuth, requireAdmin, uploadProductImages, async (req, res) => {
+  if (!req.files?.length) {
+    return res.status(400).json({ status: 'error', message: 'Select at least one product image' });
+  }
+
+  const imageTypes = req.files.map((file) => getImageFileType(file.buffer));
+  if (imageTypes.some((imageType, index) => !imageType || imageType.mimeType !== req.files[index].mimetype)) {
+    return res.status(400).json({ status: 'error', message: 'Image contents must match a supported JPEG, PNG, or WebP format' });
+  }
+
+  const images = [];
+  for (let index = 0; index < req.files.length; index += 1) {
+    const fileName = `${crypto.randomBytes(16).toString('hex')}${imageTypes[index].extension}`;
+    await fs.promises.writeFile(path.join(productImageDirectory, fileName), req.files[index].buffer, { flag: 'wx' });
+    images.push(`/uploads/products/${fileName}`);
+  }
+
+  return res.status(201).json({ images });
+});
+
 app.post('/api/admin/products', requireAuth, requireAdmin, (req, res) => {
   const { product, error } = normalizeProductInput(req.body);
   if (error) {
@@ -719,10 +794,14 @@ app.post('/api/cart/items', requireAuth, (req, res) => {
     return res.status(400).json({ status: 'error', message: 'Color and size are required' });
   }
 
+  const normalizedSize = size.trim();
+  if (!(product.sizes || defaultProductSizes).includes(normalizedSize)) {
+    return res.status(400).json({ status: 'error', message: 'Select an available size for this silhouette' });
+  }
+
   const userId = req.user.sub;
   const cart = carts.get(userId) || { items: [], giftNote: '' };
   const normalizedColor = color.trim();
-  const normalizedSize = size.trim();
   const existing = cart.items.find(
     (item) => item.productId === productId && item.color === normalizedColor && item.size === normalizedSize,
   );
