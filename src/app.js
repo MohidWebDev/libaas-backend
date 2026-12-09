@@ -54,7 +54,6 @@ function toAdminUser(user, orderStats = {}) {
     atelier: user.atelier || 'lahore',
     favoritePalette: user.favoritePalette || '',
     newsletter: Boolean(user.newsletter),
-    role: user.role || 'customer',
     status: user.active === false ? 'inactive' : 'active',
     orderCount: orderStats.orderCount || 0,
     orderValue: orderStats.orderValue || 0,
@@ -706,60 +705,27 @@ app.patch('/api/admin/orders/:reference', requireAuth, requireAdmin, async (req,
 });
 
 app.get('/api/admin/users', requireAuth, requireAdmin, async (req, res) => {
-  const [registeredUsers, orderStats] = await Promise.all([
-    User.find().sort({ firstName: 1, lastName: 1 }),
+  // This list is for online customers only; admin and staff accounts are never exposed here.
+  const [customers, orderStats] = await Promise.all([
+    User.find({ role: { $nin: ['admin', 'staff'] } }).sort({ firstName: 1, lastName: 1 }),
     Order.aggregate([
       { $match: { status: { $ne: 'cancelled' } } },
       { $group: { _id: '$userId', orderCount: { $sum: 1 }, orderValue: { $sum: '$total' } } },
     ]),
   ]);
   const statsByUser = new Map(orderStats.map((stats) => [stats._id.toString(), stats]));
-  const users = registeredUsers
+  const users = customers
     .map((user) => toAdminUser(user, statsByUser.get(user._id.toString())))
     .sort((first, second) => first.name.localeCompare(second.name));
-  const clients = users.filter((user) => user.role === 'customer');
 
   return res.json({
     users,
     summary: {
       total: users.length,
-      clients: clients.length,
-      savedPreferences: clients.filter((user) => user.favoritePalette || user.newsletter).length,
-      atelierTeam: users.filter((user) => user.role === 'staff').length,
+      withOrders: users.filter((user) => user.orderCount > 0).length,
+      subscribed: users.filter((user) => user.newsletter).length,
     },
   });
-});
-
-app.patch('/api/admin/users/:userId/role', requireAuth, requireAdmin, async (req, res) => {
-  const role = req.body?.role;
-  if (!['customer', 'staff', 'admin'].includes(role)) {
-    return res.status(400).json({ status: 'error', message: 'Select Client, Atelier Staff, or Admin as the role' });
-  }
-
-  const user = await getUserById(req.params.userId);
-  if (!user) {
-    return res.status(404).json({ status: 'error', message: 'User not found' });
-  }
-  const orderStats = await Order.aggregate([
-    { $match: { userId: user._id, status: { $ne: 'cancelled' } } },
-    { $group: { _id: '$userId', orderCount: { $sum: 1 }, orderValue: { $sum: '$total' } } },
-  ]);
-  if ((user.role || 'customer') === role) {
-    return res.json({ status: 'ok', user: toAdminUser(user, orderStats[0]) });
-  }
-  if (user._id.toString() === req.user.sub) {
-    return res.status(409).json({ status: 'error', message: 'You cannot change your own role' });
-  }
-  if (user.role === 'admin' && role !== 'admin') {
-    const adminCount = await User.countDocuments({ role: 'admin' });
-    if (adminCount <= 1) {
-      return res.status(409).json({ status: 'error', message: 'At least one administrator must remain' });
-    }
-  }
-
-  user.role = role;
-  await user.save();
-  return res.json({ status: 'ok', user: toAdminUser(user, orderStats[0]) });
 });
 
 app.get('/api/admin/products', requireAuth, requireAdmin, async (req, res) => {
