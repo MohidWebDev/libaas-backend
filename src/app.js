@@ -119,6 +119,9 @@ function getStoreSettings() {
 
 function toSettings(settings) {
   return {
+    storeName: settings.storeName,
+    supportEmail: settings.supportEmail || '',
+    supportPhone: settings.supportPhone || '',
     lowStockThreshold: settings.lowStockThreshold,
     codLimit: settings.codLimit,
     updatedAt: settings.updatedAt,
@@ -1032,8 +1035,17 @@ app.get('/api/admin/settings', requireAuth, requireAdmin, async (req, res) => {
 });
 
 app.patch('/api/admin/settings', requireAuth, requireAdmin, async (req, res) => {
-  const { lowStockThreshold, codLimit } = req.body || {};
+  const { storeName, supportEmail, supportPhone, lowStockThreshold, codLimit } = req.body || {};
 
+  if (typeof storeName !== 'string' || !storeName.trim() || storeName.trim().length > 80) {
+    return res.status(400).json({ status: 'error', message: 'Store name is required and must be 80 characters or fewer' });
+  }
+  if (typeof supportEmail !== 'string' || supportEmail.length > 254 || (supportEmail.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(supportEmail.trim()))) {
+    return res.status(400).json({ status: 'error', message: 'Enter a valid support email address' });
+  }
+  if (typeof supportPhone !== 'string' || supportPhone.length > 30 || (supportPhone.trim() && !/^[+\d\s().-]{8,30}$/.test(supportPhone.trim()))) {
+    return res.status(400).json({ status: 'error', message: 'Enter a valid support phone number' });
+  }
   if (!Number.isSafeInteger(lowStockThreshold) || lowStockThreshold < 0 || lowStockThreshold > 1000) {
     return res.status(400).json({ status: 'error', message: 'Low-stock threshold must be a whole number between 0 and 1000' });
   }
@@ -1045,6 +1057,9 @@ app.patch('/api/admin/settings', requireAuth, requireAdmin, async (req, res) => 
     { key: 'store' },
     {
       $set: {
+        storeName: storeName.trim(),
+        supportEmail: supportEmail.trim().toLowerCase(),
+        supportPhone: supportPhone.trim(),
         lowStockThreshold,
         codLimit,
       },
