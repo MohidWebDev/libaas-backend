@@ -615,7 +615,12 @@ app.get('/api/admin/dashboard', requireAuth, requireAdmin, async (req, res) => {
     .slice(0, 5);
   const activeOrders = allOrders.filter((order) => !['delivered', 'cancelled'].includes(order.status));
   const registeredClients = await User.countDocuments({ role: 'customer' });
-  const hasInventoryTracking = await Product.exists({ stock: { $ne: null } });
+  const { lowStockThreshold } = await getStoreSettings();
+  const lowStockProducts = await Product.find({ active: true, stock: { $ne: null, $lte: lowStockThreshold } })
+    .sort({ stock: 1, order: 1 })
+    .select('id name sku image stock')
+    .lean();
+  const hasInventoryTracking = await Product.exists({ active: true, stock: { $ne: null } });
 
   return res.json({
     generatedAt: new Date().toISOString(),
@@ -638,7 +643,12 @@ app.get('/api/admin/dashboard', requireAuth, requireAdmin, async (req, res) => {
       createdAt: order.createdAt,
     })),
     topSilhouettes,
-    tracking: { inventory: Boolean(hasInventoryTracking), fittings: false },
+    lowStock: {
+      threshold: lowStockThreshold,
+      count: lowStockProducts.length,
+      items: lowStockProducts.slice(0, 5).map(({ id, name, sku, image, stock }) => ({ id, name, sku, image, stock })),
+    },
+    tracking: { inventory: Boolean(hasInventoryTracking) },
   });
 });
 
