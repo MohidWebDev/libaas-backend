@@ -5,8 +5,8 @@ const allowedTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
-    fileSize: 5 * 1024 * 1024,
-    files: 5,
+    fileSize: 4 * 1024 * 1024,
+    files: 1,
   },
   fileFilter(req, file, callback) {
     if (!allowedTypes.has(file.mimetype)) {
@@ -17,7 +17,7 @@ const upload = multer({
 
     return callback(null, true);
   },
-}).array('images', 5);
+}).array('images', 1);
 
 function uploadProductImages(req, res, next) {
   upload(req, res, (error) => {
@@ -26,8 +26,8 @@ function uploadProductImages(req, res, next) {
     if (error instanceof multer.MulterError) {
       const status = error.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
       const message = error.code === 'LIMIT_FILE_SIZE'
-        ? 'Each product image must be 5 MB or smaller'
-        : 'Upload up to five product images at a time';
+        ? 'Each product image must be 4 MB or smaller'
+        : 'Upload one product image at a time';
       return res.status(status).json({ status: 'error', message });
     }
 

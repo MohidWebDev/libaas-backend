@@ -5,10 +5,16 @@ function errorHandler(err, req, res, next) {
     return next(err);
   }
 
-  const statusCode = err.statusCode || err.status || 500;
+  const statusCode = err.code === 11000
+    ? 409
+    : err.name === 'ValidationError' || err.name === 'CastError'
+      ? 400
+      : err.statusCode || err.status || 500;
   res.status(statusCode).json({
     status: 'error',
-    message: err.message || 'Internal Server Error',
+    message: err.code === 11000
+      ? 'A record with the supplied unique value already exists'
+      : err.message || 'Internal Server Error',
   });
 }
 

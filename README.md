@@ -8,9 +8,9 @@ Install dependencies:
 npm install
 ```
 
-Set `MONGO_URI`, `PORT`, and `JWT_SECRET` in `.env`. The default MongoDB URI expects a local MongoDB instance.
+Set `MONGO_URI`, `PORT`, `JWT_SECRET`, `FRONTEND_URL`, and the Cloudinary credentials in `.env`. `MONGO_URI` can point to MongoDB Atlas or a local MongoDB instance.
 
-To enable the admin dashboard, set a unique `ADMIN_EMAIL`, an `ADMIN_PASSWORD` of at least 12 characters, and a unique `JWT_SECRET` of at least 32 characters in `.env`. The configured admin account is created when the server starts; no default admin credentials are provided. Do not use the demo customer email as the admin email or keep the scaffold's `changeme` JWT secret.
+Set `ADMIN_EMAIL` and an `ADMIN_PASSWORD` of at least 12 characters to create the administrator on first startup. `JWT_SECRET` must be unique and at least 32 characters. Do not use the scaffold's `changeme` secret.
 
 ## Run
 
@@ -31,6 +31,21 @@ The admin dashboard is available at `http://localhost:5173/admin` after signing 
 Order fulfillment is available at `http://localhost:5173/admin/orders`. Admins can search and filter orders, review order and customer details, and update the fulfillment stage.
 User management is available at `http://localhost:5173/admin/users`. Admins can search accounts, review client profiles, and manage user roles.
 Product management is available at `http://localhost:5173/admin/products`. Admins can add, edit, archive, and restore catalog items; stock is optional and is enforced during cart and checkout when a quantity is set.
-Product images can be uploaded as JPEG, PNG, or WebP (up to 5 MB each, five at a time); files are saved under the ignored `uploads/` directory.
+Product images can be uploaded as JPEG, PNG, or WebP (up to 4 MB each, five per product). They are stored in Cloudinary; product records, users, carts, and orders are stored in MongoDB.
 
-Product catalog changes, stock, dashboard order data, and client data currently use in-memory storage and reset when the backend restarts. Uploaded image files persist locally, but the catalog records referencing them do not. Products without a stock quantity are treated as made-to-order/untracked. Fitting bookings are not tracked.
+The initial catalog is inserted into MongoDB on first startup. Product inventory and order creation use MongoDB transactions, so use a MongoDB replica set such as Atlas. Products without a stock quantity are treated as made-to-order/untracked. Fitting bookings are not tracked.
+
+## Deploy to Vercel
+
+Import the backend repository as its own Vercel project (Root Directory `./`; use `libaas-backend` only if deploying from a monorepo). Vercel detects the exported Express app in `src/app.js`. Add these Production environment variables in the Vercel project settings:
+
+- `MONGO_URI`
+- `JWT_SECRET`
+- `ADMIN_EMAIL`
+- `ADMIN_PASSWORD`
+- `CLOUDINARY_CLOUD_NAME`
+- `CLOUDINARY_API_KEY`
+- `CLOUDINARY_API_SECRET`
+- `FRONTEND_URL` (the deployed frontend origin, without a trailing slash; comma-separate any additional allowed origins)
+
+Deploy the backend, then use its deployment URL plus `/api` as `VITE_API_URL` in the frontend Vercel project. Set `FRONTEND_URL` to the frontend's production URL and redeploy the backend if needed. Never commit `.env` or paste secret values into source files.

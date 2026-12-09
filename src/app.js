@@ -4,166 +4,47 @@ const morgan = require('morgan');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
-const fs = require('fs');
-const path = require('path');
+const { Readable } = require('stream');
+const { v2: cloudinary } = require('cloudinary');
+const mongoose = require('mongoose');
+const User = require('./models/User');
+const Product = require('./models/Product');
+const Cart = require('./models/Cart');
+const Order = require('./models/Order');
 const errorHandler = require('./middleware/errorHandler');
 const notFound = require('./middleware/notFound');
 const requireAuth = require('./middleware/requireAuth');
 const createRequireAdmin = require('./middleware/requireAdmin');
 const uploadProductImages = require('./middleware/uploadProductImages');
-const initialProducts = require('./data/products');
-const demoPasswordHash = bcrypt.hashSync('password123', 10);
-const registeredUsers = new Map([
-  ['ayesha@example.com', {
-    id: 'demo-client',
-    firstName: 'Ayesha',
-    lastName: 'Khan',
-    email: 'ayesha@example.com',
-    passwordHash: demoPasswordHash,
-    atelier: 'lahore',
-    phone: '',
-    favoritePalette: '',
-    newsletter: false,
-    role: 'customer',
-  }],
-]);
-const adminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
-const adminPassword = process.env.ADMIN_PASSWORD;
-
-if (adminEmail || adminPassword) {
-  if (!adminEmail || !adminPassword) {
-    throw new Error('Both ADMIN_EMAIL and ADMIN_PASSWORD must be configured');
-  }
-  if (!process.env.JWT_SECRET || process.env.JWT_SECRET === 'changeme' || process.env.JWT_SECRET.length < 32) {
-    throw new Error('Configure a unique JWT_SECRET of at least 32 characters before enabling admin access');
-  }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adminEmail)) {
-    throw new Error('ADMIN_EMAIL must be a valid email address');
-  }
-  if (adminPassword.length < 12) {
-    throw new Error('ADMIN_PASSWORD must be at least 12 characters');
-  }
-  if (registeredUsers.has(adminEmail)) {
-    throw new Error('ADMIN_EMAIL must not match an existing customer account');
-  }
-
-  registeredUsers.set(adminEmail, {
-    id: `admin-${crypto.randomBytes(8).toString('hex')}`,
-    firstName: 'Atelier',
-    lastName: 'Admin',
-    email: adminEmail,
-    passwordHash: bcrypt.hashSync(adminPassword, 12),
-    atelier: 'lahore',
-    phone: '',
-    favoritePalette: '',
-    newsletter: false,
-    role: 'admin',
-  });
-}
-const cartProductCatalog = {
-  'product-1': {
-    name: 'Meher Chikankari Set',
-    sku: 'LB-SS26-008',
-    price: 16500,
-    image: 'https://lh3.googleusercontent.com/aida/ALJJyrCfPRGeHAG2lhEZA_hket8vno8qS9NqQHobvyx6Yo6LlvRQLkBoMPQsZV-rBw8x7nVdctQ458339sMBzjSVY0ZzoYLVLNbcwZv7VucIEZ15WGBB2Hwzqxii-8dCJmOlwTyk6DoYTRLiEtPCSC5n1y4tlcDlEGfXZQ4r0iwuL1KZLuPdezJ0dI-GVJbrR1t1klRG0T-J7n6oBXdxa36eHsBN2_iKdKDCtgdWRDJYOCn8vitCTW_RRBVfDL1zOfE',
-    alt: 'Meher Chikankari Set in ivory and sage green',
-  },
-  'product-2': {
-    name: 'Neelum Peshwas',
-    sku: 'LB-SS26-014',
-    price: 24800,
-    image: 'https://lh3.googleusercontent.com/aida/ALJJyrDJ9XnhPiIMJ2ooF8UI96mbKam3rkXl-k3X5Zgwbv0bI_c0MMTIgAAlVHbVx5xzxv5ip4hiZsxdrRbde1BqSO50GjG6vahBZ44EhdHsEDiuuPp4lczkJ5SM_fyK2AoCt5fI3fnOYG-2SIQaXOXgag9Uz2tSVqXa87ySTExeF0cShADM4BJ-SQXsm3SnWtTrytJD8A0seZAOvPICA0GqSwxb2AmsyKJrlyj6YOOqrsTXeycNmb40On-O1RAOPV77',
-    alt: 'Neelum Peshwas in powder blue organza',
-  },
-  'product-3': {
-    name: 'Zoya Raw Silk Suit',
-    sku: 'LB-SS26-019',
-    price: 21200,
-    image: 'https://lh3.googleusercontent.com/aida/ALJJyrCHlKKD2UXKJSaRM2yCiBOqON73ojmu8ctNGrttW6IJ8F1G7NERaO1hczUtEQ8RLFqrnyIiU59Yr6oNFSi4gN5RXRnJglO-IWcI3_lXk4mUxNnw8OZFLPabQ3ICz07ZEymCuTFuLGYesBJRtxV8riXdnHS_wnXVgoMXauRaoMmAn2Pq4iEuipnb1hGSbHFKjnhFwU1Ry-wnhMFsKBWMbKriZknPRkdFok1i9PidjxNZ3G5oRJl4yQX4gkraJFg95A',
-    alt: 'Zoya Raw Silk Suit in blush pink',
-  },
-  'product-4': {
-    name: 'Ayla Silk Kaftan',
-    sku: 'LB-SS26-022',
-    price: 19400,
-    image: 'https://lh3.googleusercontent.com/aida/ALJJyrAEy6Kf45JR7-z8I6ILx13sbBYj8pBOUXCC3HY4bpg6StfgF0ZHQmNAwOe2ip86vKtBrEttqHEEeqzE7sxuvJ_oRBVGAWKIJVIxpwwVIwCMjGvX6lbL8q5-wpU4ogcAQuoAWemli3CGaWO5lewYs0hlC9uoQ52KRKBaeQk0XkDg33WujfWpWOm2xA1v3DKevAyDNoNhj5C-jA32l2IynL7cW95PSU43Odw4HT1Aoz8_2YMP-ybykpLCu0uGUnKveHU0',
-    alt: 'Ayla Silk Kaftan in soft lavender',
-  },
-  'product-5': {
-    name: 'Gulnar Anarkali',
-    sku: 'LB-SS26-025',
-    price: 27500,
-    image: 'https://lh3.googleusercontent.com/aida/ALJJyrAKMWkWKNVbqoTKLkSCRaVxxsq8jAfBNwaQfDwvoXKiS9U2F8fBWOyJyYb8WkGforogmEhsRkoccnPvCR7t-siPZXsKfo1ElPKIAUGY1f_pI2jEVRy5uyo__ItamtZdg8OAaJYV38FJGzJ9gGOdRtR9TG3Ec7J-e7uQ_2PYyW3dHsMkVIzHWeTfzoXshIfcxd4GmUV8js12H_nReYwkVMcxrZPHaajgI6fIdTH0rNbsciglN6VMaB2NQI4dgUSx3w',
-    alt: 'Gulnar Anarkali in sage green organza',
-  },
-  'product-6': {
-    name: 'Sahil Silk Kurta',
-    sku: 'LB-SS26-028',
-    price: 18200,
-    image: 'https://lh3.googleusercontent.com/aida/ALJJyrAE9NqD66Jl7oXHXNK285gnrHMwFPwbadsL8XHXHw_6mnrSHDFGoD89H8TWHdI-vFdiHeFqXGcZCKQycfBic5UxL9OnAi-cgX1zq4WtFOABWl5iDiMM1JcBrv0NUAJ7DIo9B2rSq1xGgpBYls1kwy5QkXVu58l0_WJXTbRBoJlMuDv8UoiWsM-AVpPe4LCENE6ouWaccWUMJebzXZHam1PpQDt3m9FfoKUlPZw2WeZV3DaoUKP3_ewcUdCkhQY',
-    alt: 'Sahil Silk Kurta in sand beige',
-  },
-  'product-7': {
-    name: 'Ruhani Angarkha',
-    sku: 'LB-SS26-031',
-    price: 23900,
-    image: 'https://lh3.googleusercontent.com/aida/ALJJyrB3SXzMH8_kVyBot7TfLKBVFx7HegLOdaUZEtpI-wHCz1_4YtFMvw-nQrPQn8kd_-cDdsY3LoSZKXCzSgNezMBq8ZksVP3TEymAGydQFBtrw1IdkfjfXBMFbVRGWDr4325wU_TZMm6jfXcYUwNNQemrD_HF5cy6fWWFG9--YpkQL4SLw4UK7umHxKI4nZ7yJL0VFnAm9omGSFKUyJowNfMuIpJjMtateDpbEEUiCAQloS_5jjaGTYPqPAOQ2cvt0aw',
-    alt: 'Ruhani Angarkha in blush pink',
-  },
-  'product-8': {
-    name: 'Noor Choga Kurta',
-    sku: 'LB-SS26-034',
-    price: 14800,
-    image: 'https://lh3.googleusercontent.com/aida/ALJJyrCcwy3E9XUXS4qxvAuqFglbqf6WVcxO8vBrktKuc0izBV3gQY_-YXYjdl-x3UIBxeIleXeOjdlFnd83mooc9ZfVoOUzdn6VCIft7UkFHjcWUvr0EU4Cu5A61lSl-nje8tsKuIG_AsG2uhdMxbXRa9R9ICqNCMMXOmJO0kd3KlOospFnbL-_KItviXxglZUH90kJ5aYDjmBqC7E5b4ImBinnn8nHNxIq46ETWEo2U_M__Buzrfl3Jo6hJw5rUeM',
-    alt: 'Noor Choga Kurta in ivory lawn',
-  },
-};
-const carts = new Map([
-  ['demo-client', {
-    items: [
-      { id: 'product-2|Powder Blue|S', productId: 'product-2', ...cartProductCatalog['product-2'], color: 'Powder Blue', size: 'S', quantity: 1, note: 'Saved measurement profile applied' },
-      { id: 'product-1|Ivory & Sage|M', productId: 'product-1', ...cartProductCatalog['product-1'], color: 'Ivory & Sage', size: 'M', quantity: 1, note: 'Standard ready-to-wear fit' },
-      { id: 'product-3|Blush Pink|S', productId: 'product-3', ...cartProductCatalog['product-3'], color: 'Blush Pink', size: 'S', quantity: 1, note: 'Includes scalloped organza dupatta' },
-    ],
-    giftNote: '',
-  }],
-]);
-const orders = new Map();
-
+const connectDB = require('./config/db');
 function getUserById(userId) {
-  for (const user of registeredUsers.values()) {
-    if (user.id === userId) return user;
-  }
-
-  return null;
+  return mongoose.isValidObjectId(userId) ? User.findById(userId) : null;
 }
 
-function findOrderEntry(reference) {
-  for (const [userId, customerOrders] of orders.entries()) {
-    const order = customerOrders.find((entry) => entry.reference === reference);
-    if (order) return { order, userId };
-  }
-
-  return null;
-}
-
-function toAdminOrder(order, userId) {
-  const customer = getUserById(userId);
+function toAdminOrder(order, customer) {
+  const data = typeof order.toObject === 'function' ? order.toObject() : { ...order };
+  const linkedCustomer = customer || (
+    data.userId && typeof data.userId === 'object' && data.userId.firstName
+      ? data.userId
+      : null
+  );
+  const userId = linkedCustomer?._id?.toString() || data.userId?.toString();
+  delete data._id;
+  delete data.__v;
+  delete data.userId;
   return {
-    ...order,
+    ...data,
     clientId: userId,
-    clientName: customer
-      ? `${customer.firstName} ${customer.lastName}`.trim()
-      : order.address?.fullName || 'Libaas Client',
-    clientEmail: customer?.email || '',
+    clientName: linkedCustomer
+      ? `${linkedCustomer.firstName} ${linkedCustomer.lastName}`.trim()
+      : data.address?.fullName || 'Libaas Client',
+    clientEmail: linkedCustomer?.email || '',
   };
 }
 
-function toAdminUser(user) {
-  const userOrders = (orders.get(user.id) || [])
-    .filter((order) => order.status !== 'cancelled');
+function toAdminUser(user, orderStats = {}) {
   return {
-    id: user.id,
+    id: user._id.toString(),
     firstName: user.firstName,
     lastName: user.lastName,
     name: `${user.firstName} ${user.lastName}`.trim(),
@@ -174,14 +55,14 @@ function toAdminUser(user) {
     newsletter: Boolean(user.newsletter),
     role: user.role || 'customer',
     status: user.active === false ? 'inactive' : 'active',
-    orderCount: userOrders.length,
-    orderValue: userOrders.reduce((sum, order) => sum + order.total, 0),
+    orderCount: orderStats.orderCount || 0,
+    orderValue: orderStats.orderValue || 0,
   };
 }
 
 function toProfile(user) {
   return {
-    id: user.id,
+    id: user._id.toString(),
     firstName: user.firstName,
     lastName: user.lastName,
     name: `${user.firstName} ${user.lastName}`.trim(),
@@ -194,12 +75,21 @@ function toProfile(user) {
   };
 }
 
-const requireAdmin = createRequireAdmin(getUserById);
-const productCatalog = new Map(initialProducts.map((product) => [product.id, { ...product }]));
+const requireAdmin = createRequireAdmin(User);
 const defaultProductSizes = ['XS', 'S', 'M', 'L', 'Custom'];
 const app = express();
-const productImageDirectory = path.resolve(__dirname, '../uploads/products');
-fs.mkdirSync(productImageDirectory, { recursive: true });
+const allowedOrigins = (process.env.FRONTEND_URL || '')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+if (process.env.NODE_ENV !== 'production') {
+  allowedOrigins.push('http://localhost:5173');
+}
+cloudinary.config({
+  cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+  api_key: process.env.CLOUDINARY_API_KEY,
+  api_secret: process.env.CLOUDINARY_API_SECRET,
+});
 
 function getHoverStyle(colorway) {
   const normalizedColorway = colorway.toLowerCase();
@@ -223,6 +113,39 @@ function getImageFileType(buffer) {
   return null;
 }
 
+function uploadToCloudinary(buffer, mimeType) {
+  if (!process.env.CLOUDINARY_CLOUD_NAME || !process.env.CLOUDINARY_API_KEY || !process.env.CLOUDINARY_API_SECRET) {
+    throw new Error('Cloudinary environment variables are not configured');
+  }
+
+  return new Promise((resolve, reject) => {
+    const upload = cloudinary.uploader.upload_stream(
+      { folder: 'libaas/products', resource_type: 'image', allowed_formats: ['jpg', 'jpeg', 'png', 'webp'] },
+      (error, result) => {
+        if (error) return reject(error);
+        if (!result?.secure_url) return reject(new Error('Cloudinary did not return an image URL'));
+        return resolve(result.secure_url);
+      },
+    );
+    Readable.from(buffer).pipe(upload);
+  });
+}
+
+function serializeProduct(product) {
+  const serialized = typeof product.toObject === 'function' ? product.toObject() : { ...product };
+  delete serialized._id;
+  delete serialized.__v;
+  return serialized;
+}
+
+function serializeOrder(order) {
+  const serialized = typeof order.toObject === 'function' ? order.toObject() : { ...order };
+  delete serialized._id;
+  delete serialized.__v;
+  delete serialized.userId;
+  return serialized;
+}
+
 function isHttpUrl(value) {
   if (typeof value !== 'string' || !value) return false;
   try {
@@ -232,7 +155,7 @@ function isHttpUrl(value) {
   }
 }
 
-function normalizeProductInput(body, currentProduct) {
+function normalizeProductInput(body, currentProduct, nextOrder = 1) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return { error: 'Product details are required' };
   }
@@ -326,6 +249,8 @@ function normalizeProductInput(body, currentProduct) {
     active,
     hover: getHoverStyle(colorway),
   };
+  delete product._id;
+  delete product.__v;
   if (gallery) product.gallery = gallery;
 
   if (!currentProduct) {
@@ -334,7 +259,7 @@ function normalizeProductInput(body, currentProduct) {
     product.fabric = material;
     product.care = 'Please follow the care instructions provided with the garment.';
     product.delivery = 'Contact the atelier for current delivery and tailoring details.';
-    product.order = Math.max(0, ...[...productCatalog.values()].map((item) => item.order)) + 1;
+    product.order = nextOrder;
   } else if (currentProduct.image !== image) {
     product.detailImage = image;
   }
@@ -342,23 +267,34 @@ function normalizeProductInput(body, currentProduct) {
   return { product };
 }
 
-function hasDuplicateSku(sku, exceptId) {
-  const normalizedSku = sku.toLowerCase();
-  return [...productCatalog.values()].some(
-    (product) => product.id !== exceptId && product.sku.toLowerCase() === normalizedSku,
-  );
+async function hasDuplicateSku(sku, exceptId) {
+  const query = { sku: sku.toUpperCase() };
+  if (exceptId) query.id = { $ne: exceptId };
+  return Boolean(await Product.exists(query));
 }
 
-app.use(cors());
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
+    return callback(null, false);
+  },
+}));
 app.use(express.json());
 app.use(morgan('dev'));
-app.use('/uploads/products', express.static(productImageDirectory, { index: false, dotfiles: 'deny' }));
+app.use(async (req, res, next) => {
+  try {
+    await connectDB();
+    return next();
+  } catch (error) {
+    return next(error);
+  }
+});
 
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok' });
 });
 
-app.get('/api/home', (req, res) => {
+app.get('/api/home', async (req, res) => {
   const homeData = {
     heroImage: 'https://lh3.googleusercontent.com/aida/ALJJyrCYlCrBB3L9278BB38jgF0Xnv6ZfnyvBRn8zt54J5QcUIs4COxvUkk4b9dek8wvR9kkD32LaDMqqJJgEQ5ZXZn0nwIxcAeindhv4EMCZPBla3sOI1jV4KMXWwCvzeWWF4XSqxNk6URU_dN_2CjmbK8QzOzM9GsffUFUBUi5VPzzq2Xrzs48Dx8Juqf8E3qUPseUUGYN9JlOS60S9cT59iMlgskT-obb_SZXftmqcJoDGO9B4Thk2BPGSnQBaXcuBg',
     collections: [
@@ -393,11 +329,8 @@ app.get('/api/home', (req, res) => {
     arrivals: [],
     atelierImage: 'https://lh3.googleusercontent.com/aida/ALJJyrAtCfcuLGqtUef-vGCCyXyR3NRAO9_JWrkFp9Osdxt4taD4U6KcTCnNl14ZT1dSWKA-QtZRNPyauyEkl5uPP9hJuOOA9IFDu20jDOsdUIOXnP6LcZ86mrrUwsMe5YniyDhUguKV-OHmHvDyTrIXYsmk71LBMdvogt3sB57447gJygGQzWGSD5iCmIwp8aqHZWVNEBt1DetRx0tea8CNhxPPrYZ21HeR_VqigGjaD8wPcTwzm2WLDKM0r_KrzsnVKAKj',
   };
-  homeData.arrivals = [...productCatalog.values()]
-    .filter((product) => product.active)
-    .sort((first, second) => first.order - second.order)
-    .slice(0, 4)
-    .map((product) => ({
+  const products = await Product.find({ active: true }).sort({ order: 1 }).limit(4).lean();
+  homeData.arrivals = products.map((product) => ({
       id: product.id,
       name: product.name,
       material: product.material,
@@ -405,20 +338,18 @@ app.get('/api/home', (req, res) => {
       hoverBackground: product.hover,
       image: product.image,
       alt: product.alt,
-    }));
+  }));
 
   return res.json(homeData);
 });
 
-  app.get('/api/products', (req, res) => {
-    const products = [...productCatalog.values()]
-      .filter((product) => product.active)
-      .sort((first, second) => first.order - second.order);
+  app.get('/api/products', async (req, res) => {
+    const products = await Product.find({ active: true }).sort({ order: 1 }).lean();
     return res.json({ products });
   });
 
-  app.get('/api/products/:productId', (req, res) => {
-    const product = productCatalog.get(req.params.productId);
+  app.get('/api/products/:productId', async (req, res) => {
+    const product = await Product.findOne({ id: req.params.productId, active: true }).lean();
     if (!product || !product.active) {
       return res.status(404).json({ status: 'error', message: 'Product not found' });
     }
@@ -461,16 +392,15 @@ app.post('/api/auth/login', async (req, res) => {
   }
 
   const normalizedEmail = email.trim().toLowerCase();
-  const user = registeredUsers.get(normalizedEmail);
+  const user = await User.findOne({ email: normalizedEmail }).select('+passwordHash');
 
-  if (user) {
+  if (user?.active) {
     const passwordMatches = await bcrypt.compare(password, user.passwordHash);
 
     if (passwordMatches) {
-      const secret = process.env.JWT_SECRET || 'changeme';
       const token = jwt.sign(
-        { sub: user.id, email: user.email, role: user.role || 'customer' },
-        secret,
+        { sub: user._id.toString(), email: user.email, role: user.role },
+        process.env.JWT_SECRET,
         { expiresIn: '7d' },
       );
 
@@ -478,7 +408,7 @@ app.post('/api/auth/login', async (req, res) => {
         status: 'ok',
         token,
         user: {
-          id: user.id,
+          id: user._id.toString(),
           name: `${user.firstName} ${user.lastName}`.trim(),
           email: user.email,
           role: user.role || 'customer',
@@ -502,14 +432,12 @@ app.post('/api/auth/register', async (req, res) => {
   }
 
   const normalizedEmail = email.trim().toLowerCase();
-  if (registeredUsers.has(normalizedEmail)) {
+  if (await User.exists({ email: normalizedEmail })) {
     return res.status(409).json({ status: 'error', message: 'An account with this email already exists' });
   }
 
   const passwordHash = await bcrypt.hash(password, 10);
-  const id = `client-${Date.now()}`;
-  const user = {
-    id,
+  const user = await User.create({
     firstName: firstName.trim(),
     lastName: lastName?.trim() || '',
     email: normalizedEmail,
@@ -519,13 +447,11 @@ app.post('/api/auth/register', async (req, res) => {
     favoritePalette: '',
     newsletter: Boolean(newsletter),
     role: 'customer',
-  };
-  registeredUsers.set(normalizedEmail, user);
+  });
 
-  const secret = process.env.JWT_SECRET || 'changeme';
   const token = jwt.sign(
-    { sub: user.id, email: user.email, role: user.role },
-    secret,
+    { sub: user._id.toString(), email: user.email, role: user.role },
+    process.env.JWT_SECRET,
     { expiresIn: '7d' },
   );
 
@@ -533,7 +459,7 @@ app.post('/api/auth/register', async (req, res) => {
     status: 'ok',
     token,
     user: {
-      id: user.id,
+      id: user._id.toString(),
       name: `${user.firstName} ${user.lastName}`.trim(),
       email: user.email,
       role: user.role,
@@ -541,8 +467,8 @@ app.post('/api/auth/register', async (req, res) => {
   });
 });
 
-app.get('/api/profile', requireAuth, (req, res) => {
-  const user = getUserById(req.user.sub);
+app.get('/api/profile', requireAuth, async (req, res) => {
+  const user = await getUserById(req.user.sub);
   if (!user) {
     return res.status(404).json({ status: 'error', message: 'Profile not found' });
   }
@@ -550,8 +476,8 @@ app.get('/api/profile', requireAuth, (req, res) => {
   return res.json({ profile: toProfile(user) });
 });
 
-app.patch('/api/profile', requireAuth, (req, res) => {
-  const user = getUserById(req.user.sub);
+app.patch('/api/profile', requireAuth, async (req, res) => {
+  const user = await getUserById(req.user.sub);
   if (!user) {
     return res.status(404).json({ status: 'error', message: 'Profile not found' });
   }
@@ -593,13 +519,12 @@ app.patch('/api/profile', requireAuth, (req, res) => {
   }
 
   const normalizedEmail = email.trim().toLowerCase();
-  const existingUser = registeredUsers.get(normalizedEmail);
-  if (existingUser && existingUser.id !== user.id) {
+  const existingUser = await User.findOne({ email: normalizedEmail, _id: { $ne: user._id } });
+  if (existingUser) {
     return res.status(409).json({ status: 'error', message: 'An account with this email already exists' });
   }
 
-  const updatedUser = {
-    ...user,
+  Object.assign(user, {
     firstName: firstName.trim(),
     lastName: lastName.trim(),
     email: normalizedEmail,
@@ -607,56 +532,37 @@ app.patch('/api/profile', requireAuth, (req, res) => {
     atelier,
     favoritePalette,
     newsletter,
-  };
-  registeredUsers.delete(user.email);
-  registeredUsers.set(normalizedEmail, updatedUser);
+  });
+  const updatedUser = await user.save();
 
   const token = jwt.sign(
-    { sub: updatedUser.id, email: updatedUser.email, role: updatedUser.role || 'customer' },
-    process.env.JWT_SECRET || 'changeme',
+    { sub: updatedUser._id.toString(), email: updatedUser.email, role: updatedUser.role },
+    process.env.JWT_SECRET,
     { expiresIn: '7d' },
   );
 
   return res.json({ status: 'ok', profile: toProfile(updatedUser), token });
 });
 
-app.get('/api/admin/dashboard', requireAuth, requireAdmin, (req, res) => {
-  const allOrders = [];
+app.get('/api/admin/dashboard', requireAuth, requireAdmin, async (req, res) => {
+  const allOrders = await Order.find()
+    .populate('userId', 'firstName lastName email')
+    .sort({ createdAt: -1 })
+    .lean();
+  const completedOrActiveOrders = allOrders.filter((order) => order.status !== 'cancelled');
+  const thirtyDaysAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
+  const recentOrders = allOrders.filter((order) => new Date(order.createdAt).getTime() > thirtyDaysAgo);
+  const billableRecentOrders = recentOrders.filter((order) => order.status !== 'cancelled');
   const orderCountsByCustomer = new Map();
 
-  for (const [userId, customerOrders] of orders.entries()) {
-    const customer = getUserById(userId);
-    for (const order of customerOrders) {
-      allOrders.push({
-        ...order,
-        clientName: customer
-          ? `${customer.firstName} ${customer.lastName}`.trim()
-          : order.address?.fullName || 'Libaas Client',
-      });
-      if (order.status !== 'cancelled') {
-        orderCountsByCustomer.set(userId, (orderCountsByCustomer.get(userId) || 0) + 1);
-      }
-    }
+  for (const order of completedOrActiveOrders) {
+    const userId = (order.userId?._id || order.userId).toString();
+    orderCountsByCustomer.set(userId, (orderCountsByCustomer.get(userId) || 0) + 1);
   }
 
-  allOrders.sort((first, second) => new Date(second.createdAt) - new Date(first.createdAt));
-  const completedOrActiveOrders = allOrders.filter((order) => order.status !== 'cancelled');
-  const now = Date.now();
-  const thirtyDays = 30 * 24 * 60 * 60 * 1000;
-  const recentOrders = allOrders.filter((order) => {
-    const createdAt = new Date(order.createdAt).getTime();
-    return createdAt <= now && createdAt > now - thirtyDays;
-  });
-  const billableRecentOrders = recentOrders.filter((order) => order.status !== 'cancelled');
-  const activeOrders = allOrders.filter(
-    (order) => !['delivered', 'cancelled'].includes(order.status),
-  );
   const orderingCustomerCount = orderCountsByCustomer.size;
-  const returningCustomerCount = [...orderCountsByCustomer.values()]
-    .filter((orderCount) => orderCount > 1).length;
-  const orderValueLast30Days = billableRecentOrders.reduce((sum, order) => sum + order.total, 0);
+  const returningCustomerCount = [...orderCountsByCustomer.values()].filter((count) => count > 1).length;
   const silhouettes = new Map();
-
   for (const order of completedOrActiveOrders) {
     for (const item of order.items) {
       const current = silhouettes.get(item.productId) || {
@@ -675,13 +581,14 @@ app.get('/api/admin/dashboard', requireAuth, requireAdmin, (req, res) => {
   const topSilhouettes = [...silhouettes.values()]
     .sort((first, second) => second.units - first.units)
     .slice(0, 5);
-  const registeredClients = [...registeredUsers.values()]
-    .filter((user) => (user.role || 'customer') === 'customer').length;
+  const activeOrders = allOrders.filter((order) => !['delivered', 'cancelled'].includes(order.status));
+  const registeredClients = await User.countDocuments({ role: 'customer' });
+  const hasInventoryTracking = await Product.exists({ stock: { $ne: null } });
 
   return res.json({
     generatedAt: new Date().toISOString(),
     summary: {
-      orderValueLast30Days,
+      orderValueLast30Days: billableRecentOrders.reduce((sum, order) => sum + order.total, 0),
       activeOrders: activeOrders.length,
       registeredClients,
       returningClientPercent: orderingCustomerCount
@@ -690,26 +597,21 @@ app.get('/api/admin/dashboard', requireAuth, requireAdmin, (req, res) => {
     },
     recentOrders: allOrders.slice(0, 8).map((order) => ({
       reference: order.reference,
-      clientName: order.clientName,
+      clientName: order.userId?.firstName
+        ? `${order.userId.firstName} ${order.userId.lastName}`.trim()
+        : order.address?.fullName || 'Libaas Client',
       items: order.items.map((item) => item.name),
       status: order.status,
       total: order.total,
       createdAt: order.createdAt,
     })),
     topSilhouettes,
-    tracking: {
-      inventory: [...productCatalog.values()].some((product) => product.stock !== null),
-      fittings: false,
-    },
+    tracking: { inventory: Boolean(hasInventoryTracking), fittings: false },
   });
 });
 
-app.get('/api/admin/orders', requireAuth, requireAdmin, (req, res) => {
-  const allOrders = [];
-  for (const [userId, customerOrders] of orders.entries()) {
-    for (const order of customerOrders) allOrders.push(toAdminOrder(order, userId));
-  }
-  allOrders.sort((first, second) => new Date(second.createdAt) - new Date(first.createdAt));
+app.get('/api/admin/orders', requireAuth, requireAdmin, async (req, res) => {
+  const allOrders = await Order.find().populate('userId', 'firstName lastName email').sort({ createdAt: -1 }).lean();
 
   const now = new Date();
   const daysSinceMonday = (now.getUTCDay() + 6) % 7;
@@ -717,7 +619,7 @@ app.get('/api/admin/orders', requireAuth, requireAdmin, (req, res) => {
   const weekEnd = weekStart + 7 * 24 * 60 * 60 * 1000;
 
   return res.json({
-    orders: allOrders,
+    orders: allOrders.map((order) => toAdminOrder(order)),
     summary: {
       total: allOrders.length,
       inAtelier: allOrders.filter((order) => ['placed', 'in_atelier'].includes(order.status)).length,
@@ -731,37 +633,47 @@ app.get('/api/admin/orders', requireAuth, requireAdmin, (req, res) => {
   });
 });
 
-app.patch('/api/admin/orders/:reference', requireAuth, requireAdmin, (req, res) => {
+app.patch('/api/admin/orders/:reference', requireAuth, requireAdmin, async (req, res) => {
   const status = req.body?.status;
   if (!['placed', 'in_atelier', 'quality_check', 'dispatched', 'delivered'].includes(status)) {
     return res.status(400).json({ status: 'error', message: 'Select a valid order stage' });
   }
 
-  const entry = findOrderEntry(req.params.reference);
-  if (!entry) {
+  const order = await Order.findOne({ reference: req.params.reference });
+  if (!order) {
     return res.status(404).json({ status: 'error', message: 'Order not found' });
   }
-  if (entry.order.status === 'cancelled') {
+  if (order.status === 'cancelled') {
     return res.status(409).json({ status: 'error', message: 'Cancelled orders cannot be updated' });
   }
 
   const updatedAt = new Date().toISOString();
-  const previousStatus = entry.order.status;
-  entry.order.status = status;
-  entry.order.statusUpdatedAt = updatedAt;
+  const previousStatus = order.status;
+  order.status = status;
+  order.statusUpdatedAt = updatedAt;
   if (status === 'dispatched' && previousStatus !== 'dispatched') {
-    entry.order.dispatchedAt = updatedAt;
+    order.dispatchedAt = updatedAt;
   }
   if (status === 'delivered') {
-    entry.order.deliveredAt = updatedAt;
+    order.deliveredAt = updatedAt;
   }
 
-  return res.json({ status: 'ok', order: toAdminOrder(entry.order, entry.userId) });
+  await order.save();
+  await order.populate('userId', 'firstName lastName email');
+  return res.json({ status: 'ok', order: toAdminOrder(order) });
 });
 
-app.get('/api/admin/users', requireAuth, requireAdmin, (req, res) => {
-  const users = [...registeredUsers.values()]
-    .map(toAdminUser)
+app.get('/api/admin/users', requireAuth, requireAdmin, async (req, res) => {
+  const [registeredUsers, orderStats] = await Promise.all([
+    User.find().sort({ firstName: 1, lastName: 1 }),
+    Order.aggregate([
+      { $match: { status: { $ne: 'cancelled' } } },
+      { $group: { _id: '$userId', orderCount: { $sum: 1 }, orderValue: { $sum: '$total' } } },
+    ]),
+  ]);
+  const statsByUser = new Map(orderStats.map((stats) => [stats._id.toString(), stats]));
+  const users = registeredUsers
+    .map((user) => toAdminUser(user, statsByUser.get(user._id.toString())))
     .sort((first, second) => first.name.localeCompare(second.name));
   const clients = users.filter((user) => user.role === 'customer');
 
@@ -776,37 +688,40 @@ app.get('/api/admin/users', requireAuth, requireAdmin, (req, res) => {
   });
 });
 
-app.patch('/api/admin/users/:userId/role', requireAuth, requireAdmin, (req, res) => {
+app.patch('/api/admin/users/:userId/role', requireAuth, requireAdmin, async (req, res) => {
   const role = req.body?.role;
   if (!['customer', 'staff', 'admin'].includes(role)) {
     return res.status(400).json({ status: 'error', message: 'Select Client, Atelier Staff, or Admin as the role' });
   }
 
-  const user = getUserById(req.params.userId);
+  const user = await getUserById(req.params.userId);
   if (!user) {
     return res.status(404).json({ status: 'error', message: 'User not found' });
   }
+  const orderStats = await Order.aggregate([
+    { $match: { userId: user._id, status: { $ne: 'cancelled' } } },
+    { $group: { _id: '$userId', orderCount: { $sum: 1 }, orderValue: { $sum: '$total' } } },
+  ]);
   if ((user.role || 'customer') === role) {
-    return res.json({ status: 'ok', user: toAdminUser(user) });
+    return res.json({ status: 'ok', user: toAdminUser(user, orderStats[0]) });
   }
-  if (user.id === req.user.sub) {
+  if (user._id.toString() === req.user.sub) {
     return res.status(409).json({ status: 'error', message: 'You cannot change your own role' });
   }
   if (user.role === 'admin' && role !== 'admin') {
-    const adminCount = [...registeredUsers.values()]
-      .filter((registeredUser) => registeredUser.role === 'admin').length;
+    const adminCount = await User.countDocuments({ role: 'admin' });
     if (adminCount <= 1) {
       return res.status(409).json({ status: 'error', message: 'At least one administrator must remain' });
     }
   }
 
   user.role = role;
-  return res.json({ status: 'ok', user: toAdminUser(user) });
+  await user.save();
+  return res.json({ status: 'ok', user: toAdminUser(user, orderStats[0]) });
 });
 
-app.get('/api/admin/products', requireAuth, requireAdmin, (req, res) => {
-  const products = [...productCatalog.values()]
-    .sort((first, second) => first.order - second.order);
+app.get('/api/admin/products', requireAuth, requireAdmin, async (req, res) => {
+  const products = await Product.find().sort({ order: 1 }).lean();
   const activeProducts = products.filter((product) => product.active);
 
   return res.json({
@@ -832,30 +747,29 @@ app.post('/api/admin/products/images', requireAuth, requireAdmin, uploadProductI
 
   const images = [];
   for (let index = 0; index < req.files.length; index += 1) {
-    const fileName = `${crypto.randomBytes(16).toString('hex')}${imageTypes[index].extension}`;
-    await fs.promises.writeFile(path.join(productImageDirectory, fileName), req.files[index].buffer, { flag: 'wx' });
-    images.push(`/uploads/products/${fileName}`);
+    images.push(await uploadToCloudinary(req.files[index].buffer, imageTypes[index].mimeType));
   }
 
   return res.status(201).json({ images });
 });
 
-app.post('/api/admin/products', requireAuth, requireAdmin, (req, res) => {
-  const { product, error } = normalizeProductInput(req.body);
+app.post('/api/admin/products', requireAuth, requireAdmin, async (req, res) => {
+  const lastProduct = await Product.findOne().sort({ order: -1 }).select('order').lean();
+  const { product, error } = normalizeProductInput(req.body, null, (lastProduct?.order || 0) + 1);
   if (error) {
     return res.status(400).json({ status: 'error', message: error });
   }
-  if (hasDuplicateSku(product.sku)) {
+  if (await hasDuplicateSku(product.sku)) {
     return res.status(409).json({ status: 'error', message: 'A product with this SKU already exists' });
   }
 
   product.id = `product-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
-  productCatalog.set(product.id, product);
-  return res.status(201).json({ status: 'ok', product });
+  const savedProduct = await Product.create(product);
+  return res.status(201).json({ status: 'ok', product: serializeProduct(savedProduct) });
 });
 
-app.patch('/api/admin/products/:productId', requireAuth, requireAdmin, (req, res) => {
-  const currentProduct = productCatalog.get(req.params.productId);
+app.patch('/api/admin/products/:productId', requireAuth, requireAdmin, async (req, res) => {
+  const currentProduct = await Product.findOne({ id: req.params.productId }).lean();
   if (!currentProduct) {
     return res.status(404).json({ status: 'error', message: 'Product not found' });
   }
@@ -864,50 +778,58 @@ app.patch('/api/admin/products/:productId', requireAuth, requireAdmin, (req, res
   if (error) {
     return res.status(400).json({ status: 'error', message: error });
   }
-  if (hasDuplicateSku(product.sku, currentProduct.id)) {
+  if (await hasDuplicateSku(product.sku, currentProduct.id)) {
     return res.status(409).json({ status: 'error', message: 'A product with this SKU already exists' });
   }
 
   product.id = currentProduct.id;
-  productCatalog.set(product.id, product);
-  return res.json({ status: 'ok', product });
+  const savedProduct = await Product.findOneAndUpdate(
+    { id: product.id },
+    { $set: product },
+    { new: true, runValidators: true },
+  );
+  return res.json({ status: 'ok', product: serializeProduct(savedProduct) });
 });
 
-app.delete('/api/admin/products/:productId', requireAuth, requireAdmin, (req, res) => {
-  const product = productCatalog.get(req.params.productId);
+app.delete('/api/admin/products/:productId', requireAuth, requireAdmin, async (req, res) => {
+  const product = await Product.findOne({ id: req.params.productId });
   if (!product) {
     return res.status(404).json({ status: 'error', message: 'Product not found' });
   }
 
-  const archivedProduct = { ...product, active: false };
-  productCatalog.set(product.id, archivedProduct);
-  return res.json({ status: 'ok', product: archivedProduct });
+  product.active = false;
+  await product.save();
+  return res.json({ status: 'ok', product: serializeProduct(product) });
 });
 
-app.get('/api/cart', requireAuth, (req, res) => {
+app.get('/api/cart', requireAuth, async (req, res) => {
   const userId = req.user.sub;
-  const cart = carts.get(userId) || { items: [], giftNote: '' };
-  cart.items = cart.items.map((item) => {
-    const product = productCatalog.get(item.productId);
-    if (!product) return item;
+  const [storedCart, user] = await Promise.all([
+    Cart.findOne({ userId }).lean(),
+    getUserById(userId),
+  ]);
+  const cart = storedCart || { items: [], giftNote: '' };
+  const products = await Product.find({ id: { $in: cart.items.map((item) => item.productId) } }).lean();
+  const productsById = new Map(products.map((product) => [product.id, product]));
+  const items = cart.items.map((item) => {
+    const product = productsById.get(item.productId);
+    if (!product) return { ...item, id: `${item.productId}|${item.color}|${item.size}` };
     return {
       ...item,
       ...product,
-      id: item.id,
+      id: `${item.productId}|${item.color}|${item.size}`,
       productId: item.productId,
       color: item.color,
       size: item.size,
-      quantity: item.quantity,
-      note: item.note,
     };
   });
-  const subtotal = cart.items.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  const itemCount = cart.items.reduce((sum, item) => sum + item.quantity, 0);
-  const user = getUserById(userId);
+  const subtotal = items.reduce((sum, item) => sum + (item.price || 0) * item.quantity, 0);
+  const itemCount = items.reduce((sum, item) => sum + item.quantity, 0);
 
   res.json({
     cart: {
       ...cart,
+      items,
       subtotal,
       itemCount,
     },
@@ -921,9 +843,9 @@ app.get('/api/cart', requireAuth, (req, res) => {
   });
 });
 
-app.post('/api/cart/items', requireAuth, (req, res) => {
+app.post('/api/cart/items', requireAuth, async (req, res) => {
   const { productId, color, size } = req.body;
-  const product = productCatalog.get(productId);
+  const product = await Product.findOne({ id: productId });
 
   if (!product) {
     return res.status(404).json({ status: 'error', message: 'Product not found' });
@@ -941,7 +863,11 @@ app.post('/api/cart/items', requireAuth, (req, res) => {
   }
 
   const userId = req.user.sub;
-  const cart = carts.get(userId) || { items: [], giftNote: '' };
+  const cart = await Cart.findOneAndUpdate(
+    { userId },
+    { $setOnInsert: { userId, items: [], giftNote: '' } },
+    { new: true, upsert: true, setDefaultsOnInsert: true },
+  );
   const normalizedColor = color.trim();
   const existing = cart.items.find(
     (item) => item.productId === productId && item.color === normalizedColor && item.size === normalizedSize,
@@ -953,16 +879,10 @@ app.post('/api/cart/items', requireAuth, (req, res) => {
   }
 
   if (existing) {
-    Object.assign(existing, product);
-    existing.id = `${productId}|${normalizedColor}|${normalizedSize}`;
-    existing.color = normalizedColor;
-    existing.size = normalizedSize;
     existing.quantity = Math.min(requestedQuantity, 99);
   } else {
     cart.items.push({
-      id: `${productId}|${normalizedColor}|${normalizedSize}`,
       productId,
-      ...product,
       color: normalizedColor,
       size: normalizedSize,
       quantity: 1,
@@ -970,22 +890,22 @@ app.post('/api/cart/items', requireAuth, (req, res) => {
     });
   }
 
-  carts.set(userId, cart);
+  await cart.save();
   return res.status(201).json({ status: 'ok', message: 'Item added to bag' });
 });
 
-app.patch('/api/cart/items/:itemId', requireAuth, (req, res) => {
+app.patch('/api/cart/items/:itemId', requireAuth, async (req, res) => {
   const { quantity } = req.body;
   if (!Number.isInteger(quantity) || quantity < 1 || quantity > 99) {
     return res.status(400).json({ status: 'error', message: 'Quantity must be an integer between 1 and 99' });
   }
 
-  const cart = carts.get(req.user.sub) || { items: [], giftNote: '' };
-  const item = cart.items.find((entry) => entry.id === req.params.itemId);
+  const cart = await Cart.findOne({ userId: req.user.sub });
+  const item = cart?.items.find((entry) => `${entry.productId}|${entry.color}|${entry.size}` === req.params.itemId);
   if (!item) {
     return res.status(404).json({ status: 'error', message: 'Cart item not found' });
   }
-  const product = productCatalog.get(item.productId);
+  const product = await Product.findOne({ id: item.productId });
   if (!product || !product.active) {
     return res.status(409).json({ status: 'error', message: 'This silhouette is no longer available' });
   }
@@ -994,35 +914,41 @@ app.patch('/api/cart/items/:itemId', requireAuth, (req, res) => {
   }
 
   item.quantity = quantity;
-  carts.set(req.user.sub, cart);
+  await cart.save();
   return res.json({ status: 'ok' });
 });
 
-app.delete('/api/cart/items/:itemId', requireAuth, (req, res) => {
-  const cart = carts.get(req.user.sub) || { items: [], giftNote: '' };
-  const itemIndex = cart.items.findIndex((entry) => entry.id === req.params.itemId);
-  if (itemIndex === -1) {
+app.delete('/api/cart/items/:itemId', requireAuth, async (req, res) => {
+  const cart = await Cart.findOne({ userId: req.user.sub });
+  const itemIndex = cart?.items.findIndex(
+    (entry) => `${entry.productId}|${entry.color}|${entry.size}` === req.params.itemId,
+  ) ?? -1;
+  if (!cart || itemIndex === -1) {
     return res.status(404).json({ status: 'error', message: 'Cart item not found' });
   }
 
   cart.items.splice(itemIndex, 1);
-  carts.set(req.user.sub, cart);
+  await cart.save();
   return res.json({ status: 'ok' });
 });
 
-app.patch('/api/cart', requireAuth, (req, res) => {
+app.patch('/api/cart', requireAuth, async (req, res) => {
   const { giftNote } = req.body;
   if (typeof giftNote !== 'string' || giftNote.length > 500) {
     return res.status(400).json({ status: 'error', message: 'Gift note must be 500 characters or fewer' });
   }
 
-  const cart = carts.get(req.user.sub) || { items: [], giftNote: '' };
+  const cart = await Cart.findOneAndUpdate(
+    { userId: req.user.sub },
+    { $setOnInsert: { userId: req.user.sub, items: [] }, $set: { giftNote } },
+    { new: true, upsert: true, setDefaultsOnInsert: true },
+  );
   cart.giftNote = giftNote;
-  carts.set(req.user.sub, cart);
+  await cart.save();
   return res.json({ status: 'ok' });
 });
 
-app.post('/api/orders', requireAuth, (req, res) => {
+app.post('/api/orders', requireAuth, async (req, res) => {
   const { address, deliveryMethod, paymentMethod } = req.body;
   const requiredAddressFields = ['fullName', 'phone', 'street', 'city', 'postalCode'];
   if (
@@ -1068,82 +994,106 @@ app.post('/api/orders', requireAuth, (req, res) => {
   }
 
   const userId = req.user.sub;
-  const cart = carts.get(userId) || { items: [], giftNote: '' };
-  if (!cart.items.length) {
-    return res.status(409).json({ status: 'error', message: 'Your shopping bag is empty' });
-  }
+  const session = await mongoose.startSession();
+  let createdOrder;
+  try {
+    await session.withTransaction(async () => {
+      const cart = await Cart.findOne({ userId }).session(session).lean();
+      if (!cart?.items.length) {
+        const error = new Error('Your shopping bag is empty');
+        error.status = 409;
+        throw error;
+      }
 
-  const stockRequested = new Map();
-  const currentItems = cart.items.map((item) => {
-    const product = productCatalog.get(item.productId);
-    if (!product || !product.active) {
-      return null;
+      const productIds = [...new Set(cart.items.map((item) => item.productId))];
+      const products = await Product.find({ id: { $in: productIds } }).session(session).lean();
+      const productsById = new Map(products.map((product) => [product.id, product]));
+      const stockRequested = new Map();
+      const currentItems = cart.items.map((item) => {
+        const product = productsById.get(item.productId);
+        if (!product || !product.active) return null;
+        stockRequested.set(product.id, (stockRequested.get(product.id) || 0) + item.quantity);
+        return {
+          id: `${item.productId}|${item.color}|${item.size}`,
+          productId: item.productId,
+          name: product.name,
+          sku: product.sku,
+          price: product.price,
+          image: product.image,
+          alt: product.alt,
+          material: product.material,
+          colorway: product.colorway,
+          color: item.color,
+          size: item.size,
+          quantity: item.quantity,
+          note: item.note,
+        };
+      });
+
+      if (currentItems.some((item) => item === null)) {
+        const error = new Error('Your bag includes a silhouette that is no longer available');
+        error.status = 409;
+        throw error;
+      }
+      const subtotal = currentItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
+      if (paymentMethod === 'cod' && subtotal > 100000) {
+        const error = new Error('Cash on delivery is available for orders up to PKR 100,000');
+        error.status = 400;
+        throw error;
+      }
+
+      for (const [productId, requested] of stockRequested) {
+        const product = productsById.get(productId);
+        if (product.stock === null) continue;
+        const result = await Product.updateOne(
+          { id: productId, stock: { $gte: requested } },
+          { $inc: { stock: -requested } },
+          { session },
+        );
+        if (result.modifiedCount !== 1) {
+          const error = new Error(`Not enough stock remains for ${product.name}`);
+          error.status = 409;
+          throw error;
+        }
+      }
+
+      const [order] = await Order.create([{
+        userId,
+        reference: `LB-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+        items: currentItems,
+        address: normalizedAddress,
+        deliveryMethod,
+        paymentMethod,
+        paymentStatus: paymentMethod === 'cod' ? 'due_on_delivery' : 'awaiting_transfer',
+        status: 'placed',
+        giftNote: cart.giftNote,
+        subtotal,
+        total: subtotal,
+      }], { session });
+      await Cart.deleteOne({ userId }, { session });
+      createdOrder = order;
+    });
+  } catch (error) {
+    if (error.status) {
+      return res.status(error.status).json({ status: 'error', message: error.message });
     }
-    stockRequested.set(product.id, (stockRequested.get(product.id) || 0) + item.quantity);
-    return {
-      ...item,
-      ...product,
-      id: item.id,
-      productId: item.productId,
-      color: item.color,
-      size: item.size,
-      quantity: item.quantity,
-      note: item.note,
-    };
-  });
-  if (currentItems.some((item) => item === null)) {
-    return res.status(409).json({ status: 'error', message: 'Your bag includes a silhouette that is no longer available' });
-  }
-  cart.items = currentItems;
-  for (const [productId, requested] of stockRequested) {
-    const product = productCatalog.get(productId);
-    if (product.stock !== null && requested > product.stock) {
-      return res.status(409).json({ status: 'error', message: `Not enough stock remains for ${product.name}` });
-    }
+    throw error;
+  } finally {
+    await session.endSession();
   }
 
-  const subtotal = cart.items.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  if (paymentMethod === 'cod' && subtotal > 100000) {
-    return res.status(400).json({ status: 'error', message: 'Cash on delivery is available for orders up to PKR 100,000' });
-  }
-
-  const order = {
-    reference: `LB-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
-    items: cart.items.map((item) => ({ ...item })),
-    address: normalizedAddress,
-    deliveryMethod,
-    paymentMethod,
-    paymentStatus: paymentMethod === 'cod' ? 'due_on_delivery' : 'awaiting_transfer',
-    status: 'placed',
-    giftNote: cart.giftNote,
-    subtotal,
-    total: subtotal,
-    createdAt: new Date().toISOString(),
-  };
-  const customerOrders = orders.get(userId) || [];
-  customerOrders.push(order);
-  orders.set(userId, customerOrders);
-  for (const [productId, requested] of stockRequested) {
-    const product = productCatalog.get(productId);
-    if (product.stock !== null) {
-      productCatalog.set(productId, { ...product, stock: product.stock - requested });
-    }
-  }
-  carts.delete(userId);
-
-  return res.status(201).json({ status: 'ok', order });
+  return res.status(201).json({ status: 'ok', order: serializeOrder(createdOrder) });
 });
 
-app.get('/api/orders/:reference', requireAuth, (req, res) => {
-  const customerOrders = orders.get(req.user.sub) || [];
-  const order = customerOrders.find((entry) => entry.reference === req.params.reference);
+app.get('/api/orders/:reference', requireAuth, async (req, res) => {
+  const order = await Order.findOne({ userId: req.user.sub, reference: req.params.reference });
   if (!order) {
     return res.status(404).json({ status: 'error', message: 'Order not found' });
   }
 
-  const user = getUserById(req.user.sub);
+  const user = await getUserById(req.user.sub);
   return res.json({
-    order,
+    order: serializeOrder(order),
     customer: user
       ? {
           name: `${user.firstName} ${user.lastName}`.trim(),
@@ -1153,15 +1103,14 @@ app.get('/api/orders/:reference', requireAuth, (req, res) => {
   });
 });
 
-app.get('/api/orders', requireAuth, (req, res) => {
-  const customerOrders = orders.get(req.user.sub) || [];
-  const sortedOrders = [...customerOrders].sort(
-    (first, second) => new Date(second.createdAt) - new Date(first.createdAt),
-  );
-  const user = getUserById(req.user.sub);
+app.get('/api/orders', requireAuth, async (req, res) => {
+  const [customerOrders, user] = await Promise.all([
+    Order.find({ userId: req.user.sub }).sort({ createdAt: -1 }).lean(),
+    getUserById(req.user.sub),
+  ]);
 
   return res.json({
-    orders: sortedOrders,
+    orders: customerOrders.map(serializeOrder),
     customer: user
       ? {
           name: `${user.firstName} ${user.lastName}`.trim(),
