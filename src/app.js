@@ -11,6 +11,7 @@ const User = require('./models/User');
 const Product = require('./models/Product');
 const Cart = require('./models/Cart');
 const Order = require('./models/Order');
+const Setting = require('./models/Setting');
 const errorHandler = require('./middleware/errorHandler');
 const notFound = require('./middleware/notFound');
 const requireAuth = require('./middleware/requireAuth');
@@ -72,6 +73,33 @@ function toProfile(user) {
     favoritePalette: user.favoritePalette || '',
     newsletter: Boolean(user.newsletter),
     role: user.role || 'customer',
+  };
+}
+
+function signToken(user) {
+  return jwt.sign(
+    { sub: user._id.toString(), email: user.email, role: user.role },
+    process.env.JWT_SECRET,
+    { expiresIn: '7d' },
+  );
+}
+
+function getStoreSettings() {
+  return Setting.findOneAndUpdate(
+    { key: 'store' },
+    { $setOnInsert: { key: 'store' } },
+    { upsert: true, new: true, setDefaultsOnInsert: true },
+  ).lean();
+}
+
+function toSettings(settings) {
+  return {
+    storeName: settings.storeName,
+    supportEmail: settings.supportEmail || '',
+    supportPhone: settings.supportPhone || '',
+    lowStockThreshold: settings.lowStockThreshold,
+    codLimit: settings.codLimit,
+    updatedAt: settings.updatedAt,
   };
 }
 
@@ -726,13 +754,15 @@ app.patch('/api/admin/users/:userId/role', requireAuth, requireAdmin, async (req
 
 app.get('/api/admin/products', requireAuth, requireAdmin, async (req, res) => {
   const products = await Product.find().sort({ order: 1 }).lean();
+  const { lowStockThreshold } = await getStoreSettings();
   const activeProducts = products.filter((product) => product.active);
 
   return res.json({
     products,
     summary: {
       active: activeProducts.length,
-      lowStock: activeProducts.filter((product) => product.stock !== null && product.stock <= 5).length,
+      lowStock: activeProducts.filter((product) => product.stock !== null && product.stock <= lowStockThreshold).length,
+      lowStockThreshold,
       untracked: activeProducts.filter((product) => product.stock === null).length,
       capsules: new Set(activeProducts.map((product) => product.capsule)).size,
     },
@@ -804,6 +834,141 @@ app.delete('/api/admin/products/:productId', requireAuth, requireAdmin, async (r
   product.active = false;
   await product.save();
   return res.json({ status: 'ok', product: serializeProduct(product) });
+});
+
+app.get('/api/admin/profile', requireAuth, requireAdmin, async (req, res) => {
+  const user = await getUserById(req.user.sub);
+  if (!user) {
+    return res.status(404).json({ status: 'error', message: 'Profile not found' });
+  }
+
+  return res.json({ profile: { ...toProfile(user), createdAt: user.createdAt } });
+});
+
+app.patch('/api/admin/profile', requireAuth, requireAdmin, async (req, res) => {
+  const user = await getUserById(req.user.sub);
+  if (!user) {
+    return res.status(404).json({ status: 'error', message: 'Profile not found' });
+  }
+
+  const { firstName, lastName, email, phone } = req.body || {};
+  if (typeof firstName !== 'string' || !firstName.trim() || firstName.trim().length > 50) {
+    return res.status(400).json({ status: 'error', message: 'First name is required and must be 50 characters or fewer' });
+  }
+  if (typeof lastName !== 'string' || lastName.trim().length > 50) {
+    return res.status(400).json({ status: 'error', message: 'Last name must be 50 characters or fewer' });
+  }
+  if (typeof email !== 'string' || email.trim().length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+    return res.status(400).json({ status: 'error', message: 'Enter a valid email address' });
+  }
+  if (typeof phone !== 'string' || phone.length > 30 || (phone.trim() && !/^[+\d\s().-]{8,30}$/.test(phone.trim()))) {
+    return res.status(400).json({ status: 'error', message: 'Enter a valid phone number' });
+  }
+
+  const normalizedEmail = email.trim().toLowerCase();
+  if (await User.exists({ email: normalizedEmail, _id: { $ne: user._id } })) {
+    return res.status(409).json({ status: 'error', message: 'An account with this email already exists' });
+  }
+
+  Object.assign(user, {
+    firstName: firstName.trim(),
+    lastName: lastName.trim(),
+    email: normalizedEmail,
+    phone: phone.trim(),
+  });
+  const updatedUser = await user.save();
+
+  return res.json({
+    status: 'ok',
+    profile: { ...toProfile(updatedUser), createdAt: updatedUser.createdAt },
+    token: signToken(updatedUser),
+  });
+});
+
+app.post('/api/admin/profile/password', requireAuth, requireAdmin, async (req, res) => {
+  const { currentPassword, newPassword } = req.body || {};
+  if (typeof currentPassword !== 'string' || !currentPassword) {
+    return res.status(400).json({ status: 'error', message: 'Enter your current password' });
+  }
+  if (typeof newPassword !== 'string' || newPassword.length < 8 || newPassword.length > 128) {
+    return res.status(400).json({ status: 'error', message: 'New password must be between 8 and 128 characters' });
+  }
+  if (newPassword === currentPassword) {
+    return res.status(400).json({ status: 'error', message: 'New password must be different from the current password' });
+  }
+
+  const user = mongoose.isValidObjectId(req.user.sub)
+    ? await User.findById(req.user.sub).select('+passwordHash')
+    : null;
+  if (!user) {
+    return res.status(404).json({ status: 'error', message: 'Profile not found' });
+  }
+  if (!(await bcrypt.compare(currentPassword, user.passwordHash))) {
+    return res.status(400).json({ status: 'error', message: 'Current password is incorrect' });
+  }
+
+  user.passwordHash = await bcrypt.hash(newPassword, 10);
+  await user.save();
+  return res.json({ status: 'ok', message: 'Password updated' });
+});
+
+app.patch('/api/admin/products/:productId/stock', requireAuth, requireAdmin, async (req, res) => {
+  const { stock } = req.body || {};
+  if (stock !== null && (!Number.isSafeInteger(stock) || stock < 0)) {
+    return res.status(400).json({ status: 'error', message: 'Stock must be a non-negative whole number or left blank to stop tracking' });
+  }
+
+  const product = await Product.findOneAndUpdate(
+    { id: req.params.productId },
+    { $set: { stock } },
+    { new: true, runValidators: true },
+  );
+  if (!product) {
+    return res.status(404).json({ status: 'error', message: 'Product not found' });
+  }
+
+  return res.json({ status: 'ok', product: serializeProduct(product) });
+});
+
+app.get('/api/admin/settings', requireAuth, requireAdmin, async (req, res) => {
+  return res.json({ settings: toSettings(await getStoreSettings()) });
+});
+
+app.patch('/api/admin/settings', requireAuth, requireAdmin, async (req, res) => {
+  const { storeName, supportEmail, supportPhone, lowStockThreshold, codLimit } = req.body || {};
+
+  if (typeof storeName !== 'string' || !storeName.trim() || storeName.trim().length > 80) {
+    return res.status(400).json({ status: 'error', message: 'Store name is required and must be 80 characters or fewer' });
+  }
+  if (typeof supportEmail !== 'string' || supportEmail.length > 254 || (supportEmail.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(supportEmail.trim()))) {
+    return res.status(400).json({ status: 'error', message: 'Enter a valid support email address' });
+  }
+  if (typeof supportPhone !== 'string' || supportPhone.length > 30 || (supportPhone.trim() && !/^[+\d\s().-]{8,30}$/.test(supportPhone.trim()))) {
+    return res.status(400).json({ status: 'error', message: 'Enter a valid support phone number' });
+  }
+  if (!Number.isSafeInteger(lowStockThreshold) || lowStockThreshold < 0 || lowStockThreshold > 1000) {
+    return res.status(400).json({ status: 'error', message: 'Low-stock threshold must be a whole number between 0 and 1000' });
+  }
+  if (!Number.isSafeInteger(codLimit) || codLimit < 0) {
+    return res.status(400).json({ status: 'error', message: 'Cash on delivery limit must be a non-negative whole number' });
+  }
+
+  const settings = await Setting.findOneAndUpdate(
+    { key: 'store' },
+    {
+      $set: {
+        storeName: storeName.trim(),
+        supportEmail: supportEmail.trim().toLowerCase(),
+        supportPhone: supportPhone.trim(),
+        lowStockThreshold,
+        codLimit,
+      },
+      $setOnInsert: { key: 'store' },
+    },
+    { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true },
+  ).lean();
+
+  return res.json({ status: 'ok', settings: toSettings(settings) });
 });
 
 app.get('/api/cart', requireAuth, async (req, res) => {
@@ -1040,8 +1205,9 @@ app.post('/api/orders', requireAuth, async (req, res) => {
         throw error;
       }
       const subtotal = currentItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
-      if (paymentMethod === 'cod' && subtotal > 100000) {
-        const error = new Error('Cash on delivery is available for orders up to PKR 100,000');
+      const { codLimit } = await getStoreSettings();
+      if (paymentMethod === 'cod' && subtotal > codLimit) {
+        const error = new Error(`Cash on delivery is available for orders up to PKR ${codLimit.toLocaleString('en-PK')}`);
         error.status = 400;
         throw error;
       }
