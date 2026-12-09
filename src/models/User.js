@@ -11,6 +11,7 @@ const userSchema = new mongoose.Schema({
   newsletter: { type: Boolean, default: false },
   role: { type: String, default: 'customer', enum: ['customer', 'staff', 'admin'] },
   active: { type: Boolean, default: true },
+  passwordChangedAt: { type: Date },
 }, { timestamps: true });
 
 module.exports = mongoose.models.User || mongoose.model('User', userSchema);

@@ -25,10 +25,14 @@ function requireAuth(req, res, next) {
     if (error) return next(error);
     try {
       const account = mongoose.isValidObjectId(req.user?.sub)
-        ? await User.findById(req.user.sub).select('active')
+        ? await User.findById(req.user.sub).select('active passwordChangedAt')
         : null;
       if (!account || account.active === false) {
         return res.status(401).json({ status: 'error', message: 'This account is no longer active' });
+      }
+      // A password reset by an admin signs out every session issued before it.
+      if (account.passwordChangedAt && (req.user.iat || 0) * 1000 < account.passwordChangedAt.getTime()) {
+        return res.status(401).json({ status: 'error', message: 'Your password was changed. Please sign in again.' });
       }
       return next();
     } catch (lookupError) {
@@ -815,6 +819,23 @@ app.patch('/api/admin/users/:userId/status', requireAuth, requireAdmin, async (r
   user.active = req.body.active;
   await user.save();
   return res.json({ status: 'ok', user: toAdminUser(user, await getCustomerStats(user._id)) });
+});
+
+app.post('/api/admin/users/:userId/password', requireAuth, requireAdmin, async (req, res) => {
+  const user = await findCustomer(req.params.userId);
+  if (!user) {
+    return res.status(404).json({ status: 'error', message: 'Customer not found' });
+  }
+
+  const { password } = req.body || {};
+  if (typeof password !== 'string' || password.length < 8 || password.length > 128) {
+    return res.status(400).json({ status: 'error', message: 'Password must be between 8 and 128 characters' });
+  }
+
+  user.passwordHash = await bcrypt.hash(password, 10);
+  user.passwordChangedAt = new Date();
+  await user.save();
+  return res.json({ status: 'ok', message: 'Password updated' });
 });
 
 app.delete('/api/admin/users/:userId', requireAuth, requireAdmin, async (req, res) => {
