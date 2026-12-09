@@ -1,6 +1,8 @@
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 const initialProducts = require('../data/products');
+const Cart = require('../models/Cart');
+const Order = require('../models/Order');
 const Product = require('../models/Product');
 const User = require('../models/User');
 
