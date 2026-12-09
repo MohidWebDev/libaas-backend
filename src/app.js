@@ -14,10 +14,29 @@ const Order = require('./models/Order');
 const Setting = require('./models/Setting');
 const errorHandler = require('./middleware/errorHandler');
 const notFound = require('./middleware/notFound');
-const requireAuth = require('./middleware/requireAuth');
+const verifyToken = require('./middleware/requireAuth');
 const createRequireAdmin = require('./middleware/requireAdmin');
 const uploadProductImages = require('./middleware/uploadProductImages');
 const connectDB = require('./config/db');
+// Verifies the token, then makes sure the account still exists and is active,
+// so deactivating or deleting a customer takes effect immediately.
+function requireAuth(req, res, next) {
+  verifyToken(req, res, async (error) => {
+    if (error) return next(error);
+    try {
+      const account = mongoose.isValidObjectId(req.user?.sub)
+        ? await User.findById(req.user.sub).select('active')
+        : null;
+      if (!account || account.active === false) {
+        return res.status(401).json({ status: 'error', message: 'This account is no longer active' });
+      }
+      return next();
+    } catch (lookupError) {
+      return next(lookupError);
+    }
+  });
+}
+
 function getUserById(userId) {
   return mongoose.isValidObjectId(userId) ? User.findById(userId) : null;
 }
@@ -42,6 +61,9 @@ function toAdminOrder(order, customer) {
     clientEmail: linkedCustomer?.email || '',
   };
 }
+
+// Online customers only: admin and staff accounts are never managed from the users page.
+const customerFilter = { role: { $nin: ['admin', 'staff'] } };
 
 function toAdminUser(user, orderStats = {}) {
   return {
@@ -707,7 +729,7 @@ app.patch('/api/admin/orders/:reference', requireAuth, requireAdmin, async (req,
 app.get('/api/admin/users', requireAuth, requireAdmin, async (req, res) => {
   // This list is for online customers only; admin and staff accounts are never exposed here.
   const [customers, orderStats] = await Promise.all([
-    User.find({ role: { $nin: ['admin', 'staff'] } }).sort({ firstName: 1, lastName: 1 }),
+    User.find(customerFilter).sort({ firstName: 1, lastName: 1 }),
     Order.aggregate([
       { $match: { status: { $ne: 'cancelled' } } },
       { $group: { _id: '$userId', orderCount: { $sum: 1 }, orderValue: { $sum: '$total' } } },
@@ -723,9 +745,90 @@ app.get('/api/admin/users', requireAuth, requireAdmin, async (req, res) => {
     summary: {
       total: users.length,
       withOrders: users.filter((user) => user.orderCount > 0).length,
-      subscribed: users.filter((user) => user.newsletter).length,
+      active: users.filter((user) => user.status === 'active').length,
+      inactive: users.filter((user) => user.status !== 'active').length,
     },
   });
+});
+
+async function findCustomer(userId) {
+  if (!mongoose.isValidObjectId(userId)) return null;
+  return User.findOne({ _id: userId, ...customerFilter });
+}
+
+async function getCustomerStats(userId) {
+  const [stats] = await Order.aggregate([
+    { $match: { userId: new mongoose.Types.ObjectId(userId), status: { $ne: 'cancelled' } } },
+    { $group: { _id: '$userId', orderCount: { $sum: 1 }, orderValue: { $sum: '$total' } } },
+  ]);
+  return stats;
+}
+
+app.patch('/api/admin/users/:userId', requireAuth, requireAdmin, async (req, res) => {
+  const user = await findCustomer(req.params.userId);
+  if (!user) {
+    return res.status(404).json({ status: 'error', message: 'Customer not found' });
+  }
+
+  const { firstName, lastName, email, phone, atelier } = req.body || {};
+  if (typeof firstName !== 'string' || !firstName.trim() || firstName.trim().length > 50) {
+    return res.status(400).json({ status: 'error', message: 'First name is required and must be 50 characters or fewer' });
+  }
+  if (typeof lastName !== 'string' || lastName.trim().length > 50) {
+    return res.status(400).json({ status: 'error', message: 'Last name must be 50 characters or fewer' });
+  }
+  if (typeof email !== 'string' || email.trim().length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+    return res.status(400).json({ status: 'error', message: 'Enter a valid email address' });
+  }
+  if (typeof phone !== 'string' || phone.length > 30 || (phone.trim() && !/^[+\d\s().-]{8,30}$/.test(phone.trim()))) {
+    return res.status(400).json({ status: 'error', message: 'Enter a valid phone number' });
+  }
+  if (!['lahore', 'karachi', 'islamabad', 'international'].includes(atelier)) {
+    return res.status(400).json({ status: 'error', message: 'Select a valid atelier' });
+  }
+
+  const normalizedEmail = email.trim().toLowerCase();
+  if (await User.exists({ email: normalizedEmail, _id: { $ne: user._id } })) {
+    return res.status(409).json({ status: 'error', message: 'An account with this email already exists' });
+  }
+
+  Object.assign(user, {
+    firstName: firstName.trim(),
+    lastName: lastName.trim(),
+    email: normalizedEmail,
+    phone: phone.trim(),
+    atelier,
+  });
+  await user.save();
+  return res.json({ status: 'ok', user: toAdminUser(user, await getCustomerStats(user._id)) });
+});
+
+app.patch('/api/admin/users/:userId/status', requireAuth, requireAdmin, async (req, res) => {
+  const user = await findCustomer(req.params.userId);
+  if (!user) {
+    return res.status(404).json({ status: 'error', message: 'Customer not found' });
+  }
+  if (typeof req.body?.active !== 'boolean') {
+    return res.status(400).json({ status: 'error', message: 'Status must be active or inactive' });
+  }
+
+  user.active = req.body.active;
+  await user.save();
+  return res.json({ status: 'ok', user: toAdminUser(user, await getCustomerStats(user._id)) });
+});
+
+app.delete('/api/admin/users/:userId', requireAuth, requireAdmin, async (req, res) => {
+  const user = await findCustomer(req.params.userId);
+  if (!user) {
+    return res.status(404).json({ status: 'error', message: 'Customer not found' });
+  }
+  if (await Order.exists({ userId: user._id })) {
+    return res.status(409).json({ status: 'error', message: 'This customer has orders, so the account cannot be deleted. Deactivate it instead.' });
+  }
+
+  await Cart.deleteOne({ userId: user._id });
+  await user.deleteOne();
+  return res.json({ status: 'ok' });
 });
 
 app.get('/api/admin/products', requireAuth, requireAdmin, async (req, res) => {
